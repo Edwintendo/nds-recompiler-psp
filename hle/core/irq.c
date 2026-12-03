@@ -13,11 +13,42 @@
 #include "../../runtime/nds_io.h"
 #include "../plat.h"
 #include <string.h>
+#include <stdlib.h>
 
 #define BIOS_IRQ_RETURN 0xFFFF0290u
 
+NdsCtx *nds_ctx;   /* the CPU context, for interrupts raised from inside I/O accesses */
+volatile uint32_t nds_irq_line;
+
+/* Level-triggered sources are sampled when interrupts are checked: the GX FIFO is
+ * always empty here, so its interrupt holds whenever GXSTAT enables it. */
+static void sample_levels(void) {
+    if (NDS_IO32(0x600) >> 30) NDS_IO32(REG_IF) |= 1u << 21;
+}
+
+void hle_irq_update_line(void) {
+    sample_levels();
+    nds_irq_line = (NDS_IO32(REG_IME) & 1) && (NDS_IO32(REG_IE) & NDS_IO32(REG_IF));
+}
+
 void hle_irq_raise(uint32_t bits) {
     NDS_IO32(REG_IF) |= bits;
+    hle_irq_update_line();
+    hle_irq_poll();
+}
+
+/* Deliver a pending interrupt now if the CPU would take it. Called whenever IF, IE, IME
+ * or the CPSR I bit change, which is where real hardware would take it at the latest. */
+void hle_irq_poll(void) {
+    /* No reentrancy guard: the handler runs with the CPSR I bit set, which stops nested
+     * delivery, and a guard would stay set when a thread switch suspends this call. */
+    hle_irq_update_line();
+    for (int guard = 0; guard < 8; guard++) {
+        if (!nds_ctx || !(NDS_IO32(REG_IME) & 1) || (nds_ctx->ctrl & NDS_CPSR_I)) break;
+        if (!(NDS_IO32(REG_IE) & NDS_IO32(REG_IF))) break;
+        hle_irq_dispatch(nds_ctx);
+    }
+    hle_irq_update_line();
 }
 
 void hle_irq_dispatch(NdsCtx *ctx) {

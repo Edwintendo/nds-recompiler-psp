@@ -78,6 +78,8 @@ def decode_arm(word, addr):
                     size, signed, load = 2, False, False
                 else:
                     size, signed, load = 8, False, sh == 2   # LDRD / STRD
+                    if rd & 1 or rd == 14:
+                        return I("undef")
             return _mem(I, load, size, signed, rn, rd, off, P, U, W, addr)
         if (w & 0x0FBF0FFF) == 0x010F0000:
             return I("mrs", rd=rd, spsr=bool(w & (1 << 22)))

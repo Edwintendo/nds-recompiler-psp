@@ -119,6 +119,10 @@ def _step(image, regs, ins):
             return ("ld", v)
         regs[ins["rd"]] = None if ins.cond != COND_AL else v
         return None
+    if k == "mem" and not ins["load"]:
+        if ins["wb"] and ins["rn"] != PC and "abs" not in ins.f:
+            regs[ins["rn"]] = None
+        return None   # stores do not change registers (memory is not tracked)
     if k == "bx":
         return ("bx", _rd(regs, ins["rm"], ins))
     # anything else: clobber what it may write
@@ -136,6 +140,65 @@ def _step(image, regs, ins):
     return None
 
 
+# For a guard `cmp x, #k` followed by B<cond> to elsewhere, the jump is reached when
+# <cond> is false; a conditional jump itself runs when its <cond> is true.
+# Each entry: cond -> (signed, relation that holds for x) when the condition is TRUE.
+_REL = {0: (False, "=="), 1: (False, "!="), 2: (False, ">="), 3: (False, "<"), 8: (False, ">"),
+        9: (False, "<="), 10: (True, ">="), 11: (True, "<"), 12: (True, ">"), 13: (True, "<=")}
+_NEG = {"==": "!=", "!=": "==", ">=": "<", "<": ">=", ">": "<=", "<=": ">"}
+
+
+def _index_range(window, jump):
+    """Bounds on the index register from every compare that guards the jump.
+    Returns (reg, lo, hi, index of the last compare in window) or None."""
+    from ..analysis.liveness import uses_defs
+    cons = {}          # reg -> list of (signed, rel, k)
+    last_cmp = {}
+    stale = set()      # registers redefined since their constraints were recorded
+    cur = None         # (reg, k) of the most recent compare
+    for i, p in enumerate(window + [jump]):
+        is_jump = p is jump
+        if p.kind == "dp" and p["op"] == "cmp" and p["op2"][0] == "imm" and p.cond == COND_AL:
+            r = p["rn"]
+            if r in stale:
+                cons.pop(r, None)
+                stale.discard(r)
+            cur = (r, p["op2"][1])
+            last_cmp[r] = i
+            continue
+        if cur is not None and p.cond in _REL and (p.kind == "b" or is_jump):
+            sig, rel = _REL[p.cond]
+            if not is_jump:
+                rel = _NEG[rel]
+            if cur[0] not in stale:
+                cons.setdefault(cur[0], []).append((sig, rel, cur[1]))
+            if p.kind == "b":
+                continue
+        if not is_jump:
+            _, d, md = uses_defs(p, None)
+            stale |= (d | md) & set(range(15))
+            if cur is not None and (cur[0] in (d | md) or p.kind not in ("dp", "mem", "mul", "clz")
+                                    or (p.kind == "dp" and p["s"])):
+                cur = None   # the compared value or the flags changed
+    for reg in sorted(cons, key=lambda r: -last_cmp.get(r, -1)):   # closest compare first
+        cs = cons[reg]
+        lo, hi = 0, None
+        for sig, rel, k in cs:
+            if rel == "<=":
+                hi = k if hi is None else min(hi, k)
+            elif rel == "<":
+                hi = k - 1 if hi is None else min(hi, k - 1)
+            elif rel == ">=":
+                lo = max(lo, k)
+            elif rel == ">":
+                lo = max(lo, k + 1)
+        # unsigned compares bound below by 0 implicitly; signed need an explicit lower bound
+        if hi is not None and (any(not sg for sg, r, _ in cs if r in ("<", "<=")) or
+                               any(r in (">=", ">") for _, r, _ in cs)):
+            return reg, lo, hi, last_cmp[reg]
+    return None
+
+
 def recover_table(ins, image, decode_at, max_cases=1024):
     """Returns the sorted list of distinct target addresses, or None."""
     step = 2 if ins.thumb else 4
@@ -147,35 +210,23 @@ def recover_table(ins, image, decode_at, max_cases=1024):
             break
         if p.kind == "b" and p.cond == COND_AL:
             break
+        if p.cond == COND_AL and (p.kind == "bx" or (p.kind == "block" and p["load"] and PC in p["regs"])):
+            break   # previous function's return
         window.insert(0, p)
         a -= step
-    # find the bounding compare
-    for ci in range(len(window) - 1, -1, -1):
-        c = window[ci]
-        if c.kind == "dp" and c["op"] == "cmp" and c["op2"][0] == "imm" and c.cond == COND_AL:
-            break
-    else:
+    rng = _index_range(window, ins)
+    if rng is None:
         return None
-    idx, n = c["rn"], c["op2"][1]
-    guards = [p.cond for p in window[ci + 1:] if p.kind == "b" and p.cond != COND_AL] + \
-             ([ins.cond] if ins.cond != COND_AL else [])
-    if not guards:
-        return None
-    g = guards[0]
-    if g in (8, 9):        # hi -> default / ls -> table: 0..n
-        count = n + 1
-    elif g in (2, 3):      # cs -> default / cc -> table: 0..n-1
-        count = n
-    else:
-        return None
+    idx, lo, hi, ci = rng
+    count = hi - lo + 1
     if count <= 0 or count > max_cases:
         return None
     targets = set()
-    for i in range(count):
+    for i in range(lo, hi + 1):
         regs = {}
         for p in window[:ci]:
             _step(image, regs, p)
-        regs[idx] = i
+        regs[idx] = i & M32
         for p in window[ci + 1:]:
             if p.kind == "b":
                 continue

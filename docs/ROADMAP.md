@@ -1,14 +1,14 @@
 # Roadmap
 
-What exists is the CPU half of the problem. A game boots through NitroSDK's start-up
-code and then needs the DS hardware it talks to. In rough order:
+Done: CPU translation, overlays, threads (coroutines), interrupts, PXI FIFO with an HLE
+ARM7 (handshake, sound command lists), card bus and saves, DMA (immediate, card, GX
+FIFO), PSP build verified in PPSSPP (PSP-1000 mode). NSMB reaches its first scene
+(docs/STATUS.md). Next, in rough order:
 
-## 1. Verify on a real ROM and on the PSP
-* Translate a real game (NSMB A2DE is a good target: its decomp provides `symbols.txt`)
-  and run it on the PC until the first unimplemented thing. Fix what the CPU side gets
-  wrong; record every unknown call target as a seed or a discovery improvement.
-* Build with pspdev and run in PPSSPP / on hardware. The PSP platform layer
-  (`hle/psp/`) and `mk/Makefile.psp` are written but have not been built yet.
+## 1. GX FIFO with a fill level, then the 3D renderer
+The always-empty FIFO keeps the "less than half full" interrupt asserted, which is what
+stops NSMB now. Model the FIFO (256 entries, drained by the renderer), then decode the
+geometry commands (matrices, vertices, polygon attributes, textures) into GE display lists.
 
 ## 2. Code size (critical for the PSP-1000)
 Measured on clang-compiled test code, MIPS output is ~11x the ARM size and ~21x the
@@ -22,17 +22,15 @@ gets. Next levers:
 * narrow the return-address guard to a debug build;
 * treat literal-pool constant addresses (I/O registers) directly.
 
-## 3. Overlays
-Several overlays share one address range. Plan: translate each overlay into its own
-function namespace (`fn_<ovl>_<addr>`), give each overlay its own dispatch table, and
-HLE NitroSDK's `FS_LoadOverlay` / `FS_StartOverlay` so the runtime knows which overlay
-is mapped where; direct calls into an overlay region go through the dispatcher.
+## 3. Overlays on the PSP
+Overlays translate fine but all of NSMB's (~25 MB of MIPS) cannot be linked into one
+EBOOT for a PSP-1000. Build each overlay (or group) as a PRX and load/unload it when the
+game loads the overlay (hook FS_LoadOverlay / FS_UnloadOverlay), registering its
+dispatch table with the runtime.
 
 ## 4. Threads
-NitroSDK switches threads from the IRQ return path (`OS_RescheduleThread`) by saving
-and restoring register contexts. Run each guest thread as a coroutine (one host
-context per thread, switch at the SDK's context-switch functions, hooked by name or
-address) — the approach PS2RC documents for the EE kernel.
+Done as coroutines. On the PSP each coroutine is a kernel thread handed the CPU with
+semaphores; a hand-written context switch (like PS2RC's) would be cheaper.
 
 ## 5. Graphics
 * 2D engines A/B (BG layers, sprites, affine): render with the PSP GE as textured

@@ -1,4 +1,4 @@
-/* PC runner: ndsrc_host [nds_image.bin] */
+/* PC runner: ndsrc_host [nds_image.bin [game.nds [save.bin]]] */
 #include "../core/hle.h"
 #include "../plat.h"
 
@@ -12,6 +12,8 @@ int main(int argc, char **argv) {
     uint32_t entry;
     nds_mem_init();
     if (hle_load_image(img, &entry)) return 1;
+    if (argc > 2 && hle_rom_open(argv[2])) return 1;
+    hle_card_set_save_path(argc > 3 ? argv[3] : "save.bin");
     hle_boot(&ctx, entry);
     return 0;
 }

@@ -9,14 +9,15 @@ entries is stable, so that tail calls are classified with the final entry set.
 """
 from ..arm import decode_at
 from ..arm.insn import COND_AL, SP, LR
-from .flow import classify, is_call_pattern
+from .flow import classify, is_call_pattern, is_pc_relative_jump
 
 
 class Function:
-    def __init__(self, addr, thumb, name=None):
+    def __init__(self, addr, thumb, name=None, prefix="fn"):
         self.addr = addr
         self.thumb = thumb
         self.name = name
+        self.prefix = prefix
         self.insns = {}        # addr -> Insn
         self.labels = set()    # addresses that need a C label
         self.calls = set()     # (addr, thumb) direct call targets
@@ -29,7 +30,7 @@ class Function:
 
     @property
     def cname(self):
-        return f"fn_{self.addr:08x}_{'t' if self.thumb else 'a'}"
+        return f"{self.prefix}_{self.addr:08x}_{'t' if self.thumb else 'a'}"
 
     @property
     def guest_ptr(self):
@@ -43,7 +44,7 @@ def _is_prologue(image, addr, thumb):
     return ins.kind == "block" and not ins["load"] and ins["rn"] == SP and LR in ins["regs"] and ins["wb"]
 
 
-def _explore(image, fn, entries, scan_pointers, extra_seeds, max_insns=200000):
+def _explore(image, fn, entries, scan_pointers, extra_seeds, max_insns=200000, bounds=None):
     fn.insns.clear(); fn.labels.clear(); fn.calls.clear(); fn.tails.clear()
     work = [fn.addr]
     seen = set()
@@ -52,7 +53,7 @@ def _explore(image, fn, entries, scan_pointers, extra_seeds, max_insns=200000):
         while True:
             if a in seen:
                 break
-            if a != fn.addr and (a, fn.thumb) in entries:
+            if a != fn.addr and ((a, fn.thumb) in entries or (bounds and not (bounds[0] <= a < bounds[1]))):
                 # fell through / branched into another function: tail call
                 fn.tails.add((a, fn.thumb))
                 break
@@ -94,8 +95,8 @@ def _explore(image, fn, entries, scan_pointers, extra_seeds, max_insns=200000):
                     work.append(s)
                 if not cond:
                     break
-            elif kind == "ijump" and is_call_pattern(ins, image, decode_at):
-                pass
+            elif kind == "ijump" and (is_call_pattern(ins, image, decode_at) or is_pc_relative_jump(ins)):
+                pass   # indirect call, or a jump into the code that follows: keep decoding
             elif kind in ("ret", "ijump", "stop") and not cond:
                 break
             a = ins.next
@@ -117,7 +118,7 @@ def _plausible(image, addr, thumb, limit=64):
     return False
 
 
-def _scan_data_pointers(image, funcs):
+def _scan_data_pointers(image, funcs, region=None):
     """Code pointers stored in data (vtables, callback tables): every aligned word outside
     the instructions discovered so far. Odd values into code are Thumb pointers, even ones
     ARM pointers; both must look like the start of code (see _plausible)."""
@@ -128,6 +129,8 @@ def _scan_data_pointers(image, funcs):
             covered.add((a + ins.size - 1) & ~3)
     found = set()
     for seg in image.segments:
+        if region and not (region[0] <= seg.base < region[1]):
+            continue
         for off in range(0, len(seg.data) - 3, 4):
             a = seg.base + off
             if a in covered:
@@ -144,23 +147,26 @@ def _scan_data_pointers(image, funcs):
     return found
 
 
-def discover(image, seeds=(), names=None, scan_pointers=True, log=print):
+def discover(image, seeds=(), names=None, scan_pointers=True, log=print, region=None, prefix="fn"):
+    """region: (start, end) to restrict discovery to (an overlay); targets outside it are
+    left to the caller's other namespaces."""
     names = names or {}
-    entries = {(image.entry, image.entry_thumb)}
-    entries.update(seeds)
+    inside = (lambda k: region[0] <= k[0] < region[1]) if region else (lambda k: True)
+    entries = set() if region else {(image.entry, image.entry_thumb)}
+    entries.update(k for k in seeds if inside(k))
     funcs = {}
     for rnd in range(50):
         extra = set()
         found = set()
         for key in sorted(entries):
-            fn = funcs.get(key) or Function(key[0], key[1], names.get(key))
+            fn = funcs.get(key) or Function(key[0], key[1], names.get(key), prefix)
             funcs[key] = fn
-            _explore(image, fn, entries, scan_pointers, extra)
+            _explore(image, fn, entries, scan_pointers, extra, bounds=region)
             found |= fn.calls
             found |= {t for t in fn.tails if image.is_code(t[0])}
-        new = (found | extra) - entries
+        new = {k for k in (found | extra) - entries if inside(k)}
         if not new and scan_pointers:
-            new = _scan_data_pointers(image, funcs.values()) - entries
+            new = {k for k in _scan_data_pointers(image, funcs.values(), region) - entries if inside(k)}
             if new:
                 log(f"data scan: {len(new)} code pointers outside discovered code")
         log(f"discovery round {rnd}: {len(entries)} functions, {len(new)} new")
@@ -169,5 +175,5 @@ def discover(image, seeds=(), names=None, scan_pointers=True, log=print):
         entries |= new
     # final pass with the stable entry set
     for key in sorted(entries):
-        _explore(image, funcs[key], entries, False, set())
+        _explore(image, funcs[key], entries, False, set(), bounds=region)
     return [funcs[k] for k in sorted(entries)]

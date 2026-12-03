@@ -4,10 +4,12 @@ NDSRC translates the ARM9 program of a Nintendo DS game into C, then builds that
 together with a small runtime and a high-level-emulation (HLE) layer into a native
 program: a PC binary for debugging, or a PSP homebrew `EBOOT.PBP`.
 
-**Status: proof of concept.** The CPU side works and is tested bit for bit against an
-ARM946E-S model. A commercial game does not boot to its title screen yet: graphics,
-sound, the ARM7 side, NitroSDK threads and overlays are still missing
-(see [docs/ROADMAP.md](docs/ROADMAP.md)).
+**Status: work in progress.** The CPU side is tested bit for bit against an ARM946E-S
+model. New Super Mario Bros. (USA) translates completely (static module + all 131
+overlays, ~15,800 functions), boots through NitroSDK initialisation, runs its four
+threads and starts its first scene, drawing 3D models — with no picture yet, because
+the 2D/3D renderers do not exist. The PSP build runs in PPSSPP in PSP-1000 mode.
+See [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## How it works
 
@@ -37,24 +39,32 @@ hle/host/ or hle/psp/  platform layer
 * **Function discovery** follows calls from the entry point, a symbol file (the
   ds-decomp `symbols.txt` format used by DS decompilation projects, or a plain list),
   literal-pool pointers and code pointers found in data (vtables, callback tables).
-* **Interrupts** are delivered at safe points (BIOS waits, CP15 wait-for-interrupt), the
-  way the BIOS calls the game's handler.
+* **Interrupts** are delivered at safe points: BIOS waits, CP15 wait-for-interrupt, CPSR
+  and IME/IE writes, interrupt sources firing, and loop back-edges. The game's handler is
+  called the way the ARM9 BIOS calls it.
+* **Threads**: NitroSDK threads run as host coroutines (ucontext on the PC, PSP threads
+  on the PSP); OS_SaveContext / OS_LoadContext and the IRQ-time switch are hooked.
+* **Overlays** are translated into their own namespaces; the runtime recognises which
+  overlay is in RAM by a hash of its first bytes.
+* **HLE hooks** replace guest functions or single instructions with C. Game-specific
+  addresses live in a pack (`packs/<game code>/hooks.txt`).
 
 ## Use
 
 ```sh
 pip install -r requirements.txt
 
-# translate
-python -m ndsrc rom GAME.nds -o build/game --symbols symbols.txt   # symbols are optional
+# translate (symbols, hooks and overlay symbols are optional but help a lot)
+python -m ndsrc rom GAME.nds -o build/game --symbols symbols.txt \
+    --hooks packs/A2DE/hooks.txt --overlay-symbols path/to/decomp/config/A2DE/arm9/overlays
 
-# PC build and run
+# PC build and run (the runtime reads files and the header from your ROM)
 make -f mk/Makefile.host OUT=build/game
-build/game/ndsrc_host build/game/nds_image.bin
+build/game/ndsrc_host build/game/nds_image.bin GAME.nds save.bin
 
 # PSP build (pspdev toolchain in PATH)
 make -f mk/Makefile.psp OUT=build/game
-# copy build/game/EBOOT.PBP and build/game/nds_image.bin to ms0:/PSP/GAME/NDSRC/
+# copy EBOOT.PBP, nds_image.bin and your ROM renamed game.nds to ms0:/PSP/GAME/NDSRC/
 ```
 
 `build/game/report.txt` lists the segments, the number of functions and overlays.
@@ -62,7 +72,13 @@ When the runtime reaches code it has no translation for, it stops and prints the
 address; add it to a seeds file (`<address> [arm|thumb]`) and translate again.
 
 Options: `--exact` disables the calling-convention assumption, `--no-scan` disables
-pointer scanning, `--no-fold` keeps literal-pool loads as memory reads.
+pointer scanning, `--no-fold` keeps literal-pool loads as memory reads, `--overlays`
+selects overlays (`all`, `none`, `0,9,12`).
+
+Debugging (PC runner): `NDSRC_MAX_FRAMES=n` stops after n frames; `NDSRC_TRACE_THREADS=1`
+logs every thread switch with the translated call chain; `NDSRC_TRACE_SND=1` dumps the
+sound command lists; `NDSRC_TRACE_DMA=1` logs DMA starts. `tools/symbolize.py` turns
+`fn_XXXXXXXX` names in a gdb backtrace into decomp symbol names.
 
 ## Tests
 
@@ -94,7 +110,9 @@ word, so the tests avoid unaligned word loads.
 | `ndsrc/backend_c.py` | C emitter |
 | `ndsrc/nds.py`, `ndsrc/symbols.py` | ROM loading, symbol/seed files |
 | `runtime/` | context, memory map, dispatch, CPSR/CP15 |
-| `hle/core/` | BIOS, I/O registers, interrupts, boot |
+| `hle/core/` | BIOS, I/O registers, interrupts, boot, threads, PXI/ARM7, card bus, saves, DMA |
+| `packs/` | per-game hook files |
+| `tools/` | debugging helpers |
 | `hle/host/`, `hle/psp/` | platform layers |
 | `mk/` | Makefiles for PC and PSP |
 

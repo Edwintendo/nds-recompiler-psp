@@ -13,7 +13,7 @@ wrong.
 """
 from .arm import decode_at
 from .arm.insn import COND_AL, PC, LR, SP, DP_LOGICAL, DP_NO_RESULT
-from .analysis.flow import classify, is_return, is_call_pattern
+from .analysis.flow import classify, is_return, is_call_pattern, is_pc_relative_jump
 from .analysis import liveness as LV
 
 COND_C = {0: "z", 1: "!z", 2: "c", 3: "!c", 4: "n", 5: "!n", 6: "v", 7: "!v",
@@ -26,20 +26,32 @@ def hx(v):
 
 
 class Emitter:
-    def __init__(self, image, funcs, fold_literals=True, abi_calls=True):
+    def __init__(self, image, funcs, fold_literals=True, abi_calls=True, hooks=None, extern=None):
+        """extern: an Emitter for another namespace (the static module) whose functions
+        this one may call directly."""
+        from .hooks import Hooks
+        self.hooks = hooks or Hooks()
         self.image = image
         self.fold = fold_literals
-        self.by_key = {f.key: f for f in funcs}
+        self.extern = extern
+        self.by_key = dict(extern.by_key) if extern else {}
+        self.by_key.update({f.key: f for f in funcs})
         self.abi = {}
         self.live_out = {}
         self.live_in = {}
         self.cur = None   # live-out set of the instruction being emitted (None: everything live)
         self._solve_abi(funcs, abi_calls)
+        for k in self.hooks.funcs:
+            self.abi[k] = False
+        for k in list(self.ret_flags):
+            if self.extern and k in self.extern.by_key and k not in self.extern.ret_flags:
+                pass   # an overlay reading a static function's flags: rare, not propagated
 
     def _solve_abi(self, funcs, enabled=True):
         """Fixpoint: start with every function ABI-conforming and drop the ones whose entry
         reads callee-saved registers or flags, until nothing changes."""
-        self.abi = {f.key: enabled for f in funcs}
+        self.abi = dict(self.extern.abi) if self.extern else {}
+        self.abi.update({f.key: enabled for f in funcs})
         # the entry point's flags are observable (its caller is outside the translation)
         self.ret_flags = {(self.image.entry, self.image.entry_thumb)}
         abi_of = (lambda a, th: self.abi.get((a, th))) if enabled else (lambda a, th: None)
@@ -137,10 +149,20 @@ class Emitter:
         return self.jump_seq_plain(ins, texpr, fn)
 
     def jump_seq_plain(self, ins, texpr, fn):
+        if is_pc_relative_jump(ins):
+            cases = " ".join(f"case {hx(a)}: goto L_{a:08x};" for a in sorted(fn.insns) if a > ins.addr)
+            return (f"{{ uint32_t tr = {texpr}; switch (tr & ~1u) {{ {cases} }} "
+                    + self._jump_seq_plain(ins, "tr", fn) + " }")
+        return self._jump_seq_plain(ins, texpr, fn)
+
+    def _jump_seq_plain(self, ins, texpr, fn):
         if self.is_call_pattern(ins, fn):
             return f"{{ uint32_t tj = {texpr}; NDS_WB(); rt_call(ctx, tj); NDS_RL(); }}"
-        return (f"{{ uint32_t tj = {texpr}; NDS_WB(); "
-                f"if ((tj & ~1u) == (entry_lr & ~1u)) return; rt_call(ctx, tj); return; }}")
+        # A computed jump is a tail call: the callee returns to whatever LR holds. When LR
+        # was pointed elsewhere first (`ldr lr, =X; bx r0`), execution continues at X.
+        return (f"{{ uint32_t tj = {texpr}, cont = r14; NDS_WB(); "
+                f"if ((tj & ~1u) == (entry_lr & ~1u)) return; rt_call(ctx, tj); "
+                f"if ((cont & ~1u) != (entry_lr & ~1u)) rt_call(ctx, cont); return; }}")
 
     def is_call_pattern(self, ins, fn):
         return ins.addr - 4 in fn.insns and is_call_pattern(ins, self.image, decode_at)
@@ -161,6 +183,15 @@ class Emitter:
 
     # ---------- instruction bodies ----------
     def body(self, ins, fn):
+        at = self.hooks.ats.get(ins.addr)
+        if at and at[0] == ins.thumb:
+            _, cfn, then = at
+            st = f"NDS_WB(); {cfn}(ctx); NDS_RL();"
+            if then == "return":
+                st += " " + self.ret_seq(ins, "r14")
+            elif then == "pop_return":
+                st += " { uint32_t pv = rt_r32(r13); r13 += 4u; " + self.ret_seq(ins, "pv") + " }"
+            return st
         k = ins.kind
         m = getattr(self, "e_" + k)
         return m(ins, fn)
@@ -377,6 +408,8 @@ class Emitter:
             ret = ins.next | (1 if ins.thumb else 0)
             return f"r14 = {hx(ret)}; " + self.tail_or_call(t, th, tail=False)
         if t in fn.insns and (t != fn.addr or t in fn.labels):
+            if t <= ins.addr:   # loop back-edge: an interrupt could be taken here
+                return f"NDS_IRQ_CHECK(); goto L_{t:08x};"
             return f"goto L_{t:08x};"
         return self.tail_or_call(t, ins.thumb, tail=True)
 
@@ -416,12 +449,18 @@ class Emitter:
         if kind in ("goto", "table", "ret", "stop"):
             return False
         if kind == "ijump":
-            return self.is_call_pattern(ins, fn)
+            return self.is_call_pattern(ins, fn) or is_pc_relative_jump(ins)
         return True
 
     def function(self, fn):
+        hk = self.hooks.funcs.get(fn.key)
+        if hk:
+            return f"void {fn.cname}(NdsCtx *ctx) {{ {hk}(ctx); }}"
         addrs = sorted(fn.insns)
         labels = set(fn.labels)
+        for a in addrs:
+            if is_pc_relative_jump(fn.insns[a]):
+                labels |= {b for b in addrs if b > a}
         tail = {}
         for i, a in enumerate(addrs):
             ins = fn.insns[a]
@@ -487,32 +526,59 @@ class Emitter:
         return valid, ret
 
 
-def emit(image, funcs, outdir, unit_size=150, fold_literals=True, abi_calls=True, log=print):
+def emit(image, funcs, outdir, unit_size=150, fold_literals=True, abi_calls=True, hooks=None, log=print,
+         ns="", extern=None, signature=None):
+    """Writes the C units and the dispatch table of one namespace ('' = static module,
+    'oNNN_' = overlay NNN). Returns the Emitter (for prototypes and as `extern` of overlays).
+    signature: (base, size, hash) of an overlay, so the runtime can tell it is loaded."""
     import os
     os.makedirs(outdir, exist_ok=True)
-    em = Emitter(image, funcs, fold_literals, abi_calls)
+    em = Emitter(image, funcs, fold_literals, abi_calls, hooks, extern)
     if abi_calls:
-        log(f"ABI-conforming functions: {sum(em.abi.values())}/{len(funcs)}")
-    with open(os.path.join(outdir, "nds_funcs.h"), "w") as fh:
-        fh.write("/* generated by ndsrc: do not edit */\n#pragma once\n#include \"nds_rt.h\"\n")
-        for f in funcs:
-            fh.write(f"void {f.cname}(NdsCtx *ctx);\n")
-    files = []
+        log(f"{ns or 'static'}: ABI-conforming functions {sum(em.abi.get(f.key, False) for f in funcs)}/{len(funcs)}")
+    n_units = 0
     for u in range(0, len(funcs), unit_size):
-        name = f"nds_unit_{u // unit_size:03d}.c"
-        files.append(name)
+        name = f"nds_{ns}unit_{u // unit_size:03d}.c"
+        n_units += 1
         with open(os.path.join(outdir, name), "w") as fh:
             fh.write("/* generated by ndsrc: do not edit */\n#include \"nds_funcs.h\"\n\n")
             for f in funcs[u:u + unit_size]:
                 fh.write(em.function(f) + "\n\n")
     ents = sorted(funcs, key=lambda f: f.guest_ptr)
-    with open(os.path.join(outdir, "nds_dispatch.c"), "w") as fh:
+    tab = f"nds_dispatch_{ns.rstrip('_')}" if ns else "nds_dispatch"
+    with open(os.path.join(outdir, f"nds_{ns}dispatch.c"), "w") as fh:
         fh.write("/* generated by ndsrc: do not edit */\n#include \"nds_funcs.h\"\n\n")
-        fh.write("const NdsFnEntry nds_dispatch[] = {\n")
+        fh.write(f"const NdsFnEntry {tab}[] = {{\n")
         for f in ents:
             fh.write(f"    {{ 0x{f.guest_ptr:08x}u, {f.cname} }},\n")
-        fh.write("};\n")
-        fh.write(f"const unsigned nds_dispatch_n = {len(ents)}u;\n")
-    files.append("nds_dispatch.c")
-    log(f"emitted {len(funcs)} functions in {len(files) - 1} units")
-    return files
+        fh.write("    { 0, 0 }\n};\n")
+        fh.write(f"const unsigned {tab}_n = {len(ents)}u;\n")
+    em.funcs = funcs
+    em.ns = ns
+    em.table = tab
+    em.signature = signature
+    log(f"{ns or 'static'}: emitted {len(funcs)} functions in {n_units} units")
+    return em
+
+
+def emit_header(outdir, emitters, hooks):
+    """nds_funcs.h with every prototype, and nds_overlays.c with the overlay list."""
+    import os
+    with open(os.path.join(outdir, "nds_funcs.h"), "w") as fh:
+        fh.write("/* generated by ndsrc: do not edit */\n#pragma once\n#include \"nds_rt.h\"\n")
+        for em in emitters:
+            for f in em.funcs:
+                fh.write(f"void {f.cname}(NdsCtx *ctx);\n")
+        for c in hooks.c_names:
+            fh.write(f"void {c}(NdsCtx *ctx);\n")
+    ovs = [em for em in emitters if em.ns]
+    with open(os.path.join(outdir, "nds_overlays.c"), "w") as fh:
+        fh.write("/* generated by ndsrc: do not edit */\n#include \"nds_funcs.h\"\n\n")
+        for em in ovs:
+            fh.write(f"extern const NdsFnEntry {em.table}[];\nextern const unsigned {em.table}_n;\n")
+        fh.write("const NdsOverlay nds_overlays[] = {\n")
+        for em in ovs:
+            base, size, h = em.signature
+            fh.write(f"    {{ 0x{base:08x}u, 0x{size:x}u, 0x{h:08x}u, {em.table}, &{em.table}_n }},\n")
+        fh.write("    { 0, 0, 0, 0, 0 }\n};\n")
+        fh.write(f"const unsigned nds_overlays_n = {len(ovs)}u;\n")

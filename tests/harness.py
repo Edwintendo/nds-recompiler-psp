@@ -20,7 +20,8 @@ MAGIC_LR = 0x02FFFFF0
 DUMP_LEN = 0x400
 
 RUNTIME_SRC = ["runtime/nds_rt.c", "runtime/nds_mem.c", "hle/core/io.c", "hle/core/irq.c",
-               "hle/core/bios.c", "hle/host/plat_host.c", "tests/harness/test_main.c"]
+               "hle/core/bios.c", "hle/core/rom.c", "hle/core/cart.c", "hle/core/dma.c", "hle/core/pxi.c",
+               "hle/host/plat_host.c", "tests/harness/test_main.c"]
 
 _REGS = [getattr(A, f"UC_ARM_REG_R{i}") for i in range(13)] + [A.UC_ARM_REG_SP, A.UC_ARM_REG_LR, A.UC_ARM_REG_PC]
 
@@ -73,11 +74,14 @@ def run_unicorn(code, entry, thumb, regs, data, cpsr_flags):
 def run_translated(code, entry, thumb, regs, data, cpsr_flags, seeds=(), workdir=None):
     from ndsrc.image import Image
     from ndsrc.analysis.functions import discover
-    from ndsrc.backend_c import emit
+    from ndsrc.backend_c import emit, emit_header
+    from ndsrc.hooks import Hooks
     img = Image.raw(code + b"\0" * 64, BASE, entry, thumb)
     funcs = discover(img, seeds=seeds, log=lambda *a: None)
     wd = workdir or tempfile.mkdtemp(prefix="ndsrc_t_")
-    files = emit(img, funcs, wd, log=lambda *a: None)
+    em = emit(img, funcs, wd, log=lambda *a: None)
+    emit_header(wd, [em], Hooks())
+    files = [f for f in os.listdir(wd) if f.endswith(".c")]
     blob = os.path.join(wd, "blob.bin")
     mem = bytearray(DATA - BASE + DUMP_LEN)
     mem[:len(code)] = code

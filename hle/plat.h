@@ -8,5 +8,13 @@ __attribute__((noreturn)) void plat_exit(int code);
 /* Blocks until the next frame (real time on the PSP, instant on the PC). */
 void plat_wait_vblank(void);
 uint64_t plat_frame_count(void);
+int plat_trace_threads(void);                 /* debug: log thread switches */
+void plat_debug_where(const char *tag);        /* debug: log where the caller is */
+
+/* Coroutines: one per guest thread. Only one runs at a time; switching is explicit. */
+typedef struct PlatCo PlatCo;
+PlatCo *plat_co_self(void);                                   /* the boot coroutine */
+PlatCo *plat_co_create(void (*fn)(void *), void *arg, uint32_t stack_bytes);
+void    plat_co_switch(PlatCo *from, PlatCo *to);             /* returns when `from` is resumed */
 
 #endif

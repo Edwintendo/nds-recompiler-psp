@@ -42,8 +42,10 @@ int hle_load_image(const char *path, uint32_t *entry) {
 /* CPU state after the ARM9 BIOS: DTCM at 0x00800000, stacks per mode, SYS mode, IRQs off. */
 void hle_boot(NdsCtx *ctx, uint32_t entry) {
     memset(ctx, 0, sizeof *ctx);
+    nds_ctx = ctx;
     nds_dtcm_base = 0x00800000u;
     nds_mem_remap();
+    hle_shared_init();
     ctx->ctrl = NDS_MODE_SVC | NDS_CPSR_I;
     ctx->r[13] = 0x00803FC0u;
     hle_set_ctrl(ctx, NDS_MODE_IRQ | NDS_CPSR_I);

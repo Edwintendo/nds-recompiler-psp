@@ -10,22 +10,43 @@
 #define DCACHE_BITS 10
 static struct { uint32_t guest; NdsFn fn; } dcache[1u << DCACHE_BITS];
 
+static NdsFn search(const NdsFnEntry *t, unsigned n, uint32_t guest) {
+    unsigned lo = 0, hi = n;
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2;
+        uint32_t g = t[mid].guest;
+        if (g == guest) return t[mid].fn;
+        if (g < guest) lo = mid + 1; else hi = mid;
+    }
+    return NULL;
+}
+
+/* Overlay code: find the overlay currently in RAM over `guest` (several overlays share
+ * address ranges). Not cached: RAM can change whenever another overlay is loaded. */
+static NdsFn overlay_lookup(uint32_t guest) {
+    uint32_t a = guest & ~1u;
+    for (unsigned i = 0; i < nds_overlays_n; i++) {
+        const NdsOverlay *o = &nds_overlays[i];
+        if (a - o->base >= o->size) continue;
+        const uint8_t *p = nds_mem_ptr(o->base, NDS_OVL_SIG_BYTES);
+        if (!p || nds_ovl_hash(p) != o->hash) continue;
+        NdsFn fn = search(o->table, *o->table_n, guest);
+        if (fn) return fn;
+    }
+    return NULL;
+}
+
 NdsFn rt_lookup(uint32_t guest) {
     guest = (guest & 1u) ? guest : (guest & ~3u);
     uint32_t h = (guest >> 1) & ((1u << DCACHE_BITS) - 1);
     if (dcache[h].guest == guest && dcache[h].fn) return dcache[h].fn;
-    unsigned lo = 0, hi = nds_dispatch_n;
-    while (lo < hi) {
-        unsigned mid = (lo + hi) / 2;
-        uint32_t g = nds_dispatch[mid].guest;
-        if (g == guest) {
-            dcache[h].guest = guest;
-            dcache[h].fn = nds_dispatch[mid].fn;
-            return nds_dispatch[mid].fn;
-        }
-        if (g < guest) lo = mid + 1; else hi = mid;
+    NdsFn fn = search(nds_dispatch, nds_dispatch_n, guest);
+    if (fn) {
+        dcache[h].guest = guest;
+        dcache[h].fn = fn;
+        return fn;
     }
-    return NULL;
+    return overlay_lookup(guest);
 }
 
 void rt_call(NdsCtx *ctx, uint32_t target) {
@@ -38,14 +59,20 @@ void rt_call(NdsCtx *ctx, uint32_t target) {
     fn(ctx);
 }
 
+/*
+ * A return whose target is not the LR the function was entered with. The usual cause
+ * is a false function entry in the middle of a real function (reached as a "tail call"
+ * after that function had already pushed its own LR): returning in C then lands
+ * exactly where the guest returns to. So we return; the log shows how often it happens.
+ */
 void rt_bad_return(NdsCtx *ctx, uint32_t at, uint32_t target, uint32_t expected) {
     static int reported;
-    if (reported < 20) {
+    (void)ctx;
+    if (reported < 8) {
         reported++;
-        plat_log("ndsrc: return at %08x goes to %08x, function was entered with lr=%08x\n", at, target, expected);
+        plat_log("ndsrc: return at %08x goes to %08x, function was entered with lr=%08x (unwinding)\n",
+                 at, target, expected);
     }
-    /* continue at the real target, then unwind to our C caller */
-    rt_call(ctx, target);
 }
 
 void rt_fatal(NdsCtx *ctx, uint32_t addr, uint32_t raw, const char *why) {
@@ -78,7 +105,9 @@ void rt_msr(NdsCtx *ctx, int spsr, uint32_t mask, uint32_t val) {
     }
     if (mask & 1) {
         uint32_t nc = (val & 0xDFu) | (ctx->ctrl & 0x20u);   /* T cannot be changed by MSR */
+        uint32_t was_masked = ctx->ctrl & NDS_CPSR_I;
         hle_set_ctrl(ctx, nc);
+        if (was_masked && !(nc & NDS_CPSR_I)) hle_irq_poll();
     }
 }
 

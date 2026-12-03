@@ -37,7 +37,7 @@ def jump_table(ins, image, decode_at):
     if ins.thumb or ins.kind != "dp" or ins["op"] != "add" or ins["rd"] != PC or ins["rn"] != PC:
         return None
     o = ins["op2"]
-    if o[0] != "regimm" or o[2] != 0 or o[3] != 2 or ins.cond == COND_AL:
+    if o[0] != "regimm" or o[2] != 0 or o[3] != 2 or ins.cond != 9:   # ADDLS
         return None
     prev = decode_at(image, ins.addr - 4, False)
     if not prev or prev.kind != "dp" or prev["op"] != "cmp" or prev["rn"] != o[1] or prev["op2"][0] != "imm":
@@ -60,6 +60,13 @@ def is_call_pattern(ins, image, decode_at):
     p = decode_at(image, ins.addr - 4, False)
     return (p is not None and p.kind == "dp" and p["op"] == "mov" and p["rd"] == LR and not p["s"]
             and p["op2"][0] == "regimm" and p["op2"][1] == PC and p["op2"][3] == 0 and p.cond == COND_AL)
+
+
+def is_pc_relative_jump(ins):
+    """`add pc, pc, ...` (or sub) that is not a recovered table: a jump into the code that
+    follows, as in unrolled loops (mwcc's division routines)."""
+    return (ins.kind == "dp" and ins["rd"] == PC and ins["rn"] == PC and ins["op"] in ("add", "sub")
+            and ins["op2"][0] != "imm" and not ins["s"])
 
 
 def classify(ins, image, decode_at):

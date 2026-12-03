@@ -15,6 +15,7 @@ extern uint8_t nds_io[NDS_IO_SIZE];
 
 #define REG_DISPSTAT 0x004
 #define REG_VCOUNT   0x006
+#define REG_IPCSYNC  0x180
 #define REG_IME      0x208
 #define REG_IE       0x210
 #define REG_IF       0x214

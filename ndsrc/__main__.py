@@ -13,7 +13,7 @@ import sys
 
 from .image import Image
 from .analysis.functions import discover
-from .backend_c import emit
+from .backend_c import emit, emit_header
 from .nds import load_rom, write_image
 from .symbols import load_symbols
 
@@ -33,6 +33,10 @@ def main(argv=None):
         p.add_argument("--seeds", action="append", default=[], help="alias of --symbols")
         p.add_argument("--no-scan", action="store_true", help="do not seed functions from literal-pool pointers")
         p.add_argument("--no-fold", action="store_true", help="do not fold literal-pool loads into constants")
+        p.add_argument("--hooks", action="append", default=[], help="HLE hook file (see ndsrc/hooks.py)")
+        p.add_argument("--overlays", default="all", help="'all', 'none' or a comma list of overlay ids")
+        p.add_argument("--overlay-symbols", default=None,
+                       help="directory with ovNNN/symbols.txt (ds-decomp layout) for overlay seeds")
         p.add_argument("--exact", action="store_true",
                        help="do not assume the ARM calling convention (full register write-back at every call)")
         if name == "raw":
@@ -53,13 +57,48 @@ def main(argv=None):
         s, n = load_symbols(p)
         seeds |= {k for k in s if img.is_code(k[0])}
         names.update(n)
+    from .hooks import load_hooks
+    hooks = load_hooks(a.hooks)
+    seeds |= set(hooks.funcs)
     if seeds:
-        print(f"{len(seeds)} seeds from symbol files")
+        print(f"{len(seeds)} seeds from symbol files and hooks")
 
     funcs = discover(img, seeds=seeds, names=names, scan_pointers=not a.no_scan)
     gen = os.path.join(a.out, "gen")
-    emit(img, funcs, gen, fold_literals=not a.no_fold, abi_calls=not a.exact)
+    os.makedirs(gen, exist_ok=True)
+    for old in os.listdir(gen):
+        if old.endswith(".c") or old.endswith(".h"):
+            os.remove(os.path.join(gen, old))
+    st = emit(img, funcs, gen, fold_literals=not a.no_fold, abi_calls=not a.exact, hooks=hooks)
+    emitters = [st]
+    all_funcs = list(funcs)
+
+    ov_data = getattr(img, "overlay_data", {})
+    if a.overlays != "none" and ov_data:
+        wanted = set(ov_data) if a.overlays == "all" else {int(x) for x in a.overlays.split(",")}
+        from .image import Image as _Image, Segment as _Segment
+        from .nds import overlay_hash
+        for oid in sorted(wanted & set(ov_data)):
+            base, data, sinit = ov_data[oid]
+            oimg = _Image(img.segments + [_Segment(base, data, f"ov{oid:03d}")], img.entry, img.entry_thumb)
+            oseeds, onames = set(), {}
+            if a.overlay_symbols:
+                sp = os.path.join(a.overlay_symbols, f"ov{oid:03d}", "symbols.txt")
+                if os.path.exists(sp):
+                    oseeds, onames = load_symbols(sp)
+            for p_ in sinit:     # static initialisers of the overlay
+                oseeds.add((p_ & ~1, bool(p_ & 1)))
+            ofuncs = discover(oimg, seeds=oseeds, names=onames, scan_pointers=not a.no_scan,
+                              region=(base, base + len(data)), prefix=f"fn_o{oid:03d}", log=lambda *x: None)
+            em = emit(oimg, ofuncs, gen, fold_literals=not a.no_fold, abi_calls=not a.exact, hooks=hooks,
+                      ns=f"o{oid:03d}_", extern=st, signature=(base, len(data), overlay_hash(data)),
+                      log=lambda *x: None)
+            emitters.append(em)
+            all_funcs += ofuncs
+        print(f"overlays: {len(emitters) - 1} translated, {sum(len(e.funcs) for e in emitters[1:])} functions")
+    emit_header(gen, emitters, hooks)
     write_image(img, os.path.join(a.out, "nds_image.bin"))
+    funcs = all_funcs
 
     undef = sum(1 for f in funcs for i in f.insns.values() if i.kind == "undef")
     with open(os.path.join(a.out, "report.txt"), "w") as r:
@@ -70,7 +109,7 @@ def main(argv=None):
                 f"thumb {sum(f.thumb for f in funcs)})\n")
         r.write(f"instructions {sum(len(f.insns) for f in funcs)}, undecodable reached {undef}\n")
         for oid, addr, size, bss in getattr(img, "overlays", []):
-            r.write(f"overlay {oid} {addr:08x} size {size:#x} bss {bss:#x} (not translated)\n")
+            r.write(f"overlay {oid} {addr:08x} size {size:#x} bss {bss:#x}\n")
         for f in funcs:
             for note in f.notes:
                 r.write(f"note {f.cname}: {note}\n")

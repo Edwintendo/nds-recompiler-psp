@@ -63,6 +63,7 @@ def test_rom_end_to_end(tmp_path):
     r = subprocess.run(["make", "-s", "-f", os.path.join(ROOT, "mk/Makefile.host"), f"OUT={out}"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    r = subprocess.run([str(out / "ndsrc_host"), str(out / "nds_image.bin")], capture_output=True, text=True, timeout=20)
+    r = subprocess.run([str(out / "ndsrc_host"), str(out / "nds_image.bin"), str(nds), str(tmp_path / "save.bin")],
+                       capture_output=True, text=True, timeout=20)
     assert r.returncode == 0, r.stderr
     assert "entry point returned, r0=fffffffb" in r.stderr, r.stderr

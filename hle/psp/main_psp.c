@@ -32,6 +32,8 @@ int main(void) {
     uint32_t entry;
     nds_mem_init();
     if (hle_load_image("nds_image.bin", &entry)) plat_exit(1);
+    if (hle_rom_open("game.nds")) plat_exit(1);
+    hle_card_set_save_path("save.bin");
     hle_boot(&ctx, entry);
     plat_exit(0);
     return 0;

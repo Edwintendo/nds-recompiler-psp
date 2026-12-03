@@ -6,15 +6,14 @@ NDSRC := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 OUT ?= build
 
 GEN_C := $(wildcard $(OUT)/gen/*.c)
-RT_C := runtime/nds_rt.c runtime/nds_mem.c hle/core/io.c hle/core/irq.c hle/core/bios.c hle/core/boot.c \
+RT_C := runtime/nds_rt.c runtime/nds_mem.c hle/core/io.c hle/core/irq.c hle/core/bios.c hle/core/boot.c hle/core/rom.c hle/core/thread.c hle/core/card.c hle/core/cart.c hle/core/dma.c hle/core/generic.c hle/core/pxi.c \
         hle/psp/plat_psp.c hle/psp/main_psp.c
 
 TARGET = $(OUT)/ndsrc
 OBJS = $(GEN_C:.c=.o) $(addprefix $(NDSRC)/,$(RT_C:.c=.o))
 
 INCDIR = $(NDSRC)/runtime $(NDSRC)/hle/core
-CFLAGS = -O2 -G0 -std=gnu11 -fwrapv -fno-strict-aliasing -ffunction-sections -fdata-sections -w
-LDFLAGS = -Wl,--gc-sections
+CFLAGS = -O2 -G0 -std=gnu11 -fwrapv -fno-strict-aliasing -w
 LIBS = -lpspdebug -lpspdisplay -lpspge -lpspctrl
 
 EXTRA_TARGETS = $(OUT)/EBOOT.PBP

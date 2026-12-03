@@ -1,0 +1,16 @@
+# New Super Mario Bros. (USA/Australia, A2DE rev 0)
+# Addresses identified from the code (names from NSMB-Decomp where it has them).
+
+# NitroSDK threads -> host coroutines (hle/core/thread.c)
+func 0x01ff81dc arm hle_os_save_context      # OS_SaveContext
+func 0x01ff8164 arm hle_os_load_context      # OS_LoadContext
+at   0x01ffd704 arm hle_os_irq_thread_switch pop_return   # thread switch at the end of OS_IrqHandler
+
+# Card backup (save) requests to the ARM7 -> save file (hle/core/card.c)
+func 0x0206f0a8 arm hle_card_request         # CARDi_Request
+
+# Touch screen: the ARM7 samples it on real hardware. No touch input yet: every
+# request succeeds and the sample buffer stays "not touched".
+func 0x0206be68 arm hle_nop                  # TP_RequestAutoSamplingStartAsync
+func 0x0206baa0 arm hle_nop                  # TP_WaitBusy
+func 0x0206ba8c arm hle_ret0                 # TP_CheckError

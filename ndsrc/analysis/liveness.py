@@ -183,6 +183,8 @@ def analyze(fn, image, decode_at, abi_of, falls_through, returns_flags=lambda ke
         kind, data = classify(ins, image, decode_at)
         if kind == "goto" and data in fn.insns and (data != fn.addr or data in fn.labels):
             s.append(data)
+        elif kind == "ijump" and ins.kind == "dp" and ins["rd"] == PC and ins["rn"] == PC:
+            s.extend(b for b in fn.insns if b > a)   # jump into the code that follows
         elif kind == "table":
             s.extend(t for t in data[1] if t in fn.insns)
         if falls_through(ins) and ins.next in fn.insns:
