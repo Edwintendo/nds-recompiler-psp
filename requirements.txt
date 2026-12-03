@@ -1,0 +1,10 @@
+# translator
+ndspy>=4.0
+# tests (bit-exact comparison against an ARM946 model, assembling test snippets)
+unicorn>=2.0
+keystone-engine>=0.9.2
+pytest
+pytest-xdist
+# optional: rebuilding tests/c/*.bin and cross-checking MIPS code size
+ziglang
+pyelftools

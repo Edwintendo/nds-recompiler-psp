@@ -1,0 +1,121 @@
+/*
+ * Runtime core: dispatch of indirect transfers, CPSR access with banked SP/LR,
+ * CP15 (TCM placement, halt) and fatal-error reporting.
+ */
+#include "nds_rt.h"
+#include "../hle/plat.h"
+#include "../hle/core/hle.h"
+
+/* ---- dispatch ---- */
+#define DCACHE_BITS 10
+static struct { uint32_t guest; NdsFn fn; } dcache[1u << DCACHE_BITS];
+
+NdsFn rt_lookup(uint32_t guest) {
+    guest = (guest & 1u) ? guest : (guest & ~3u);
+    uint32_t h = (guest >> 1) & ((1u << DCACHE_BITS) - 1);
+    if (dcache[h].guest == guest && dcache[h].fn) return dcache[h].fn;
+    unsigned lo = 0, hi = nds_dispatch_n;
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2;
+        uint32_t g = nds_dispatch[mid].guest;
+        if (g == guest) {
+            dcache[h].guest = guest;
+            dcache[h].fn = nds_dispatch[mid].fn;
+            return nds_dispatch[mid].fn;
+        }
+        if (g < guest) lo = mid + 1; else hi = mid;
+    }
+    return NULL;
+}
+
+void rt_call(NdsCtx *ctx, uint32_t target) {
+    NdsFn fn = rt_lookup(target);
+    if (!fn) {
+        plat_log("ndsrc: no translated function at %08x (%s). If it is real code, add it to the seeds file.\n",
+                 target & ~1u, (target & 1u) ? "thumb" : "arm");
+        rt_fatal(ctx, target, 0, "unknown call target");
+    }
+    fn(ctx);
+}
+
+void rt_bad_return(NdsCtx *ctx, uint32_t at, uint32_t target, uint32_t expected) {
+    static int reported;
+    if (reported < 20) {
+        reported++;
+        plat_log("ndsrc: return at %08x goes to %08x, function was entered with lr=%08x\n", at, target, expected);
+    }
+    /* continue at the real target, then unwind to our C caller */
+    rt_call(ctx, target);
+}
+
+void rt_fatal(NdsCtx *ctx, uint32_t addr, uint32_t raw, const char *why) {
+    plat_log("ndsrc: FATAL at %08x (raw %08x): %s\n", addr, raw, why);
+    for (int i = 0; i < 16; i += 4)
+        plat_log("  r%-2d %08x  r%-2d %08x  r%-2d %08x  r%-2d %08x\n",
+                 i, ctx->r[i], i + 1, ctx->r[i + 1], i + 2, ctx->r[i + 2], i + 3, ctx->r[i + 3]);
+    plat_log("  cpsr %08x\n", rt_mrs(ctx, 0));
+    plat_exit(1);
+}
+
+/* ---- CPSR ---- */
+static unsigned bank_of(uint32_t mode) {
+    mode &= 31;
+    return mode == 0x1F ? 0x10 : mode;   /* SYS shares the USR bank */
+}
+
+uint32_t rt_mrs(NdsCtx *ctx, int spsr) {
+    if (spsr) return ctx->spsr;
+    return (ctx->n << 31) | (ctx->z << 30) | (ctx->c << 29) | (ctx->v << 28) | (ctx->q << 27) | ctx->ctrl;
+}
+
+void rt_msr(NdsCtx *ctx, int spsr, uint32_t mask, uint32_t val) {
+    uint32_t bm = ((mask & 1) ? 0x000000FFu : 0) | ((mask & 2) ? 0x0000FF00u : 0) |
+                  ((mask & 4) ? 0x00FF0000u : 0) | ((mask & 8) ? 0xFF000000u : 0);
+    if (spsr) { ctx->spsr = (ctx->spsr & ~bm) | (val & bm); return; }
+    if (mask & 8) {
+        ctx->n = val >> 31; ctx->z = (val >> 30) & 1; ctx->c = (val >> 29) & 1;
+        ctx->v = (val >> 28) & 1; ctx->q = (val >> 27) & 1;
+    }
+    if (mask & 1) {
+        uint32_t nc = (val & 0xDFu) | (ctx->ctrl & 0x20u);   /* T cannot be changed by MSR */
+        hle_set_ctrl(ctx, nc);
+    }
+}
+
+void hle_set_ctrl(NdsCtx *ctx, uint32_t nc) {
+    unsigned ob = bank_of(ctx->ctrl), nb = bank_of(nc);
+    if (ob != nb) {
+        ctx->bank_sp[ob] = ctx->r[13]; ctx->bank_lr[ob] = ctx->r[14];
+        ctx->r[13] = ctx->bank_sp[nb]; ctx->r[14] = ctx->bank_lr[nb];
+    }
+    ctx->ctrl = nc;
+}
+
+/* ---- CP15 ---- */
+static uint32_t cp15_regs[16][16][8];
+
+void rt_mcr(NdsCtx *ctx, uint32_t cp, uint32_t opc1, uint32_t crn, uint32_t crm, uint32_t opc2, uint32_t v) {
+    if (cp != 15) rt_fatal(ctx, 0, cp, "MCR to a coprocessor other than CP15");
+    (void)opc1;
+    cp15_regs[crn][crm][opc2] = v;
+    if (crn == 9 && crm == 1 && opc2 == 0) {          /* DTCM region */
+        nds_dtcm_base = v & 0xFFFFF000u;
+        nds_mem_remap();
+    } else if (crn == 9 && crm == 1 && opc2 == 1) {   /* ITCM region: base is always 0 */
+        nds_itcm_limit = 512u << ((v >> 1) & 0x1F);
+        nds_mem_remap();
+    } else if (crn == 7 && ((crm == 0 && opc2 == 4) || (crm == 8 && opc2 == 2))) {
+        hle_halt(ctx);                                /* wait for interrupt */
+    }
+}
+
+uint32_t rt_mrc(NdsCtx *ctx, uint32_t cp, uint32_t opc1, uint32_t crn, uint32_t crm, uint32_t opc2) {
+    if (cp != 15) rt_fatal(ctx, 0, cp, "MRC from a coprocessor other than CP15");
+    (void)opc1;
+    if (crn == 0 && crm == 0) {
+        if (opc2 == 0) return 0x41059461u;   /* ARM946E-S main ID */
+        if (opc2 == 1) return 0x0F0D2112u;   /* cache type */
+        if (opc2 == 2) return 0x00140180u;   /* TCM size */
+    }
+    return cp15_regs[crn][crm][opc2];
+}

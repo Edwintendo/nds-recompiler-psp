@@ -1,0 +1,112 @@
+# NDSRC — Nintendo DS (ARM9) static recompiler for the PSP
+
+NDSRC translates the ARM9 program of a Nintendo DS game into C, then builds that C
+together with a small runtime and a high-level-emulation (HLE) layer into a native
+program: a PC binary for debugging, or a PSP homebrew `EBOOT.PBP`.
+
+**Status: proof of concept.** The CPU side works and is tested bit for bit against an
+ARM946E-S model. A commercial game does not boot to its title screen yet: graphics,
+sound, the ARM7 side, NitroSDK threads and overlays are still missing
+(see [docs/ROADMAP.md](docs/ROADMAP.md)).
+
+## How it works
+
+```
+GAME.nds (yours)
+   │  ndspy: header, BLZ decompression, autoload sections (ITCM/DTCM code)
+   ▼
+ndsrc translator (Python)
+   decode ARM + Thumb ─► find functions ─► recover switch tables ─► liveness / ABI ─► C
+   ▼
+gen/*.c  +  nds_image.bin           (made on your machine, from your ROM: never share them)
+   │  gcc (PC)  or  psp-gcc (PSP)
+   ▼
+runtime/  memory map (16 KB page table), dispatch, CP15, CPSR banking
+hle/core/ BIOS SWIs, I/O registers (divider, sqrt, IRQ flags), IRQ delivery, boot
+hle/host/ or hle/psp/  platform layer
+```
+
+* **One C function per guest function.** Direct `BL`/`BLX` are C calls; indirect calls go
+  through a sorted dispatch table. Thumb is decoded into the same IR as ARM.
+* **Registers in C locals.** r0-r14 and NZCV live in locals; only live state is loaded at
+  entry and written back around calls. Functions that follow the ARM calling
+  convention (detected by liveness analysis) get a trimmed write-back at direct calls.
+* **Dead flags are not computed.** Flag liveness removes NZCV updates nobody reads.
+* **Switch tables** are recovered by bounded evaluation of the code before the computed
+  jump, so mwcc, gcc and clang shapes all work without per-compiler patterns.
+* **Function discovery** follows calls from the entry point, a symbol file (the
+  ds-decomp `symbols.txt` format used by DS decompilation projects, or a plain list),
+  literal-pool pointers and code pointers found in data (vtables, callback tables).
+* **Interrupts** are delivered at safe points (BIOS waits, CP15 wait-for-interrupt), the
+  way the BIOS calls the game's handler.
+
+## Use
+
+```sh
+pip install -r requirements.txt
+
+# translate
+python -m ndsrc rom GAME.nds -o build/game --symbols symbols.txt   # symbols are optional
+
+# PC build and run
+make -f mk/Makefile.host OUT=build/game
+build/game/ndsrc_host build/game/nds_image.bin
+
+# PSP build (pspdev toolchain in PATH)
+make -f mk/Makefile.psp OUT=build/game
+# copy build/game/EBOOT.PBP and build/game/nds_image.bin to ms0:/PSP/GAME/NDSRC/
+```
+
+`build/game/report.txt` lists the segments, the number of functions and overlays.
+When the runtime reaches code it has no translation for, it stops and prints the
+address; add it to a seeds file (`<address> [arm|thumb]`) and translate again.
+
+Options: `--exact` disables the calling-convention assumption, `--no-scan` disables
+pointer scanning, `--no-fold` keeps literal-pool loads as memory reads.
+
+## Tests
+
+```sh
+python -m pytest -n 8 tests
+```
+
+* `tests/test_cpu.py`: randomised and hand-written ARM/Thumb snippets (data processing
+  with every shift form and condition, multiplies, DSP, loads/stores, LDM/STM across a
+  page boundary, calls, tail calls, switch tables, ARM↔Thumb interworking), assembled
+  with Keystone and compared register by register, flag by flag and byte by byte with
+  Unicorn running as an ARM946.
+* `tests/test_compiled.py`: a C program compiled by clang for `arm946e-s` in ARM, Thumb
+  and mixed ARM/Thumb (switch tables, function pointers, vtables, recursion, 64-bit
+  math), compared with Unicorn.
+* `tests/test_rom.py`: builds a `.nds` with ndspy, runs the whole pipeline (CLI, Makefile,
+  PC runner) and checks the HLE parts: hardware divider, BIOS `Div`, banked SP on mode
+  switches, Thumb calls through a pointer table.
+
+Unicorn performs unaligned `LDR` as a true unaligned load (ARMv6 style); the ARM946 (and NDSRC) rotate the aligned
+word, so the tests avoid unaligned word loads.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `ndsrc/arm/` | ARMv5TE and Thumb decoders, shared IR |
+| `ndsrc/analysis/` | control flow, function discovery, switch-table recovery, liveness/ABI |
+| `ndsrc/backend_c.py` | C emitter |
+| `ndsrc/nds.py`, `ndsrc/symbols.py` | ROM loading, symbol/seed files |
+| `runtime/` | context, memory map, dispatch, CPSR/CP15 |
+| `hle/core/` | BIOS, I/O registers, interrupts, boot |
+| `hle/host/`, `hle/psp/` | platform layers |
+| `mk/` | Makefiles for PC and PSP |
+
+## Legal
+
+NDSRC contains no game data and none may be distributed with it. Everything it produces
+from a ROM (`gen/`, `nds_image.bin`, builds) is derived from that game: use it only with
+games you own and do not share it.
+
+## Acknowledgements
+
+The overall approach (translate per function, HLE at the library level, debug on the PC
+first, bit-exact tests against a reference CPU) follows the ideas documented by
+[PS2RC](https://github.com/SandstoneDev/PS2RC) and N64Recomp. NDSRC contains no code
+from either project.

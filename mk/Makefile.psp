@@ -1,0 +1,26 @@
+# PSP build of a translated game (needs pspdev: psp-gcc / psp-config in PATH):
+#   python -m ndsrc rom GAME.nds -o build/game
+#   make -f mk/Makefile.psp OUT=build/game
+# then copy EBOOT.PBP and nds_image.bin from build/game into ms0:/PSP/GAME/NDSRC/
+NDSRC := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
+OUT ?= build
+
+GEN_C := $(wildcard $(OUT)/gen/*.c)
+RT_C := runtime/nds_rt.c runtime/nds_mem.c hle/core/io.c hle/core/irq.c hle/core/bios.c hle/core/boot.c \
+        hle/psp/plat_psp.c hle/psp/main_psp.c
+
+TARGET = $(OUT)/ndsrc
+OBJS = $(GEN_C:.c=.o) $(addprefix $(NDSRC)/,$(RT_C:.c=.o))
+
+INCDIR = $(NDSRC)/runtime $(NDSRC)/hle/core
+CFLAGS = -O2 -G0 -std=gnu11 -fwrapv -fno-strict-aliasing -ffunction-sections -fdata-sections -w
+LDFLAGS = -Wl,--gc-sections
+LIBS = -lpspdebug -lpspdisplay -lpspge -lpspctrl
+
+EXTRA_TARGETS = $(OUT)/EBOOT.PBP
+PSP_EBOOT = $(OUT)/EBOOT.PBP
+PSP_EBOOT_SFO = $(OUT)/PARAM.SFO
+PSP_EBOOT_TITLE = NDSRC
+
+PSPSDK = $(shell psp-config --pspsdk-path)
+include $(PSPSDK)/lib/build.mak

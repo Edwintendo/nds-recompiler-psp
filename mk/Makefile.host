@@ -1,0 +1,30 @@
+# PC build of a translated game:
+#   python -m ndsrc rom GAME.nds -o build/game
+#   make -f mk/Makefile.host OUT=build/game
+#   build/game/ndsrc_host build/game/nds_image.bin
+NDSRC := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
+OUT ?= build
+CC ?= gcc
+CFLAGS ?= -O1 -g
+CFLAGS += -std=gnu11 -fwrapv -fno-strict-aliasing -I$(NDSRC)/runtime -I$(NDSRC)/hle/core
+
+GEN := $(wildcard $(OUT)/gen/*.c)
+RT := $(NDSRC)/runtime/nds_rt.c $(NDSRC)/runtime/nds_mem.c \
+      $(NDSRC)/hle/core/io.c $(NDSRC)/hle/core/irq.c $(NDSRC)/hle/core/bios.c $(NDSRC)/hle/core/boot.c \
+      $(NDSRC)/hle/host/plat_host.c $(NDSRC)/hle/host/main_host.c
+OBJS := $(patsubst %.c,$(OUT)/obj/%.o,$(notdir $(GEN))) $(patsubst $(NDSRC)/%.c,$(OUT)/obj/rt/%.o,$(RT))
+
+$(OUT)/ndsrc_host: $(OBJS)
+	$(CC) -o $@ $^
+
+$(OUT)/obj/%.o: $(OUT)/gen/%.c $(OUT)/gen/nds_funcs.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -w -c -o $@ $<
+
+$(OUT)/obj/rt/%.o: $(NDSRC)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wall -c -o $@ $<
+
+clean:
+	rm -rf $(OUT)/obj $(OUT)/ndsrc_host
+.PHONY: clean
