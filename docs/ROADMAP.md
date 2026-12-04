@@ -34,3 +34,21 @@ reverb channels, direct sound channels (SETUP_CHANNEL_*).
 ## 4. Threads
 Done as coroutines. On the PSP each coroutine is a kernel thread handed the CPU with
 semaphores; a hand-written context switch (like PS2RC's) would be cheaper.
+
+## 5. Robustness (open problems found with more games)
+* **Time in busy waits.** Virtual time only moves on halts (and a little on timer reads),
+  so a loop that polls a flag set by an alarm, VBlank or the ARM7 can wait forever.
+  Egg of Time (Chrono Trigger DS recomp, github.com/power-pudu/egg-of-time, DESIGN.md)
+  runs emulated time on the host clock and catches events up at backward branches.
+  Estimating time from work instead (count backedges or interrupt unmasks, end the frame
+  after N frames' worth) cannot tell a long job from a wait: in NSMB it ended a frame in
+  the middle of a heap clear (Heap -> 0x02066e98) and the VBlank handler then crashed on
+  half-built heap state, even with a 16-frame margin. The host-clock way works but makes
+  test runs non-deterministic (screenshots by frame number); still open.
+* **Custom ARM7 drivers.** Super Princess Peach talks to its own sound driver on PXI
+  tag 7 (not NitroSDK SND) and waits for it; it would need that driver reimplemented,
+  from a disassembly of the game's ARM7 binary.
+* **Mario Kart DS** reaches its main menu, but the menu scene never updates (the scene
+  manager at 0x021653b8 stays on scene 0); cause unknown.
+* Function lists from ds-decomp (`--decomp`) remove most seed learning; games without a
+  decompilation could run `dsd init` on the ROM to get the same files.

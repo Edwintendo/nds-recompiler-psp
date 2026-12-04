@@ -20,7 +20,7 @@ MAGIC_LR = 0x02FFFFF0
 DUMP_LEN = 0x400
 
 RUNTIME_SRC = ["runtime/nds_rt.c", "runtime/nds_mem.c", "hle/core/io.c", "hle/core/irq.c",
-               "hle/core/bios.c", "hle/core/rom.c", "hle/core/cart.c", "hle/core/dma.c", "hle/core/pxi.c", "hle/core/vram.c", "hle/core/gpu2d.c", "hle/core/gx.c", "hle/core/gpu3d.c", "hle/core/timer.c", "hle/core/snd.c", "hle/core/presses.c",
+               "hle/core/bios.c", "hle/core/rom.c", "hle/core/cart.c", "hle/core/card.c", "hle/core/dma.c", "hle/core/pxi.c", "hle/core/vram.c", "hle/core/gpu2d.c", "hle/core/gx.c", "hle/core/gpu3d.c", "hle/core/timer.c", "hle/core/snd.c", "hle/core/presses.c",
                "hle/host/plat_host.c", "tests/harness/test_main.c"]
 
 _REGS = [getattr(A, f"UC_ARM_REG_R{i}") for i in range(13)] + [A.UC_ARM_REG_SP, A.UC_ARM_REG_LR, A.UC_ARM_REG_PC]

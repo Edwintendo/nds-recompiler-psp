@@ -1,4 +1,6 @@
 # New Super Mario Bros. (USA/Australia, A2DE rev 0)
+# Optional since ndsrc/sdk.py finds the thread functions and the HLE ARM7 answers card
+# and touch-screen requests over PXI: a project with pack = "" runs the same.
 # Addresses identified from the code (names from NSMB-Decomp where it has them).
 
 # NitroSDK threads -> host coroutines (hle/core/thread.c)

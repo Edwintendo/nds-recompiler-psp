@@ -1,7 +1,54 @@
+# ---- Anything made from a ROM never goes into the repository ----
+
+# ROMs and save data
+*.nds
+*.srl
+*.dsi
+*.ids
+*.sav
+*.dsv
+save.bin
+roms/
+
+# Game projects (ndsrc init): ROM copy, translated C, builds
+games/
+
+# Translator / build output, wherever it is written
+build/
+generated/
+dist/
+gen/
+nds_image.bin
+report.txt
+ovl/
+syms.txt
+ovl_imports.txt
+
+# PSP / PC binaries
+*.PBP
+*.pbp
+*.prx
+*.PRX
+*.elf
+PARAM.SFO
+ndsrc_host
+
+# Run-time output (logs, screenshots, audio dumps, scripted input)
+ndsrc_log.txt
+shots/
+*.ppm
+*.wav
+press.txt
+shot_every.txt
+noaudio.txt
+
+# Python / editors / OS
 __pycache__/
 *.pyc
-build/
+.pytest_cache/
 *.o
-tests/c/*.elf
-games/
-roms/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

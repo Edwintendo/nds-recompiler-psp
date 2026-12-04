@@ -1,9 +1,10 @@
 /*
  * Card backup memory (EEPROM / FLASH / FRAM saves) without the ARM7.
  *
- * NitroSDK's CARDi_Request(common, request, retry) normally posts a command to the
- * ARM7 over PXI and sleeps until it answers. It is replaced by this function, which
- * runs the command against a save file. CARDiCommon starts with a pointer to the
+ * NitroSDK's CARDi_Request(common, request, retry) posts the request number to the ARM7
+ * over PXI (tag FS; CARD_REQ_INIT also sends the address of the command block) and sleeps
+ * until the ARM7 answers with the error bit set. pxi.c plays the ARM7: it runs the
+ * request here, against a save file. Older packs hook CARDi_Request itself instead. CARDiCommon starts with a pointer to the
  * command block: +0x00 result, +0x0C src, +0x10 dest, +0x14 len.
  * Reads: src = backup offset, dest = memory. Writes: src = memory, dest = backup offset.
  */
@@ -59,13 +60,12 @@ static int in_range(uint32_t off, uint32_t len) {
     return off <= BACKUP_MAX && len <= BACKUP_MAX - off;
 }
 
-void hle_card_request(NdsCtx *ctx) {
-    uint32_t common = ctx->r[0], req = ctx->r[1];
-    uint32_t cmd = rt_r32(common);
+/* Runs one backup request on the command block `cmd` (CARDiCommandArg) and stores the
+ * result in it; used by both the PXI path and the CARDi_Request hook. */
+uint32_t hle_card_execute(uint32_t cmd, uint32_t req) {
     uint32_t src = rt_r32(cmd + 0x0C), dst = rt_r32(cmd + 0x10), len = rt_r32(cmd + 0x14);
     uint32_t result = RESULT_SUCCESS;
     load();
-    rt_w32(common + 0x114, rt_r32(common + 0x114) | 2u);   /* CARD_STAT_INIT */
     switch (req) {
     case REQ_INIT: case REQ_ACK: case REQ_IDENTIFY: case REQ_READ_ID:
     case REQ_READ_STATUS: case REQ_WRITE_STATUS:
@@ -98,5 +98,12 @@ void hle_card_request(NdsCtx *ctx) {
         result = RESULT_UNSUPPORTED;
     }
     rt_w32(cmd, result);
-    ctx->r[0] = result == RESULT_SUCCESS;
+    return result;
+}
+
+/* Hook form (packs that replace CARDi_Request(common, request, retry) directly). */
+void hle_card_request(NdsCtx *ctx) {
+    uint32_t common = ctx->r[0], req = ctx->r[1];
+    rt_w32(common + 0x114, rt_r32(common + 0x114) | 2u);   /* CARD_STAT_INIT */
+    ctx->r[0] = hle_card_execute(rt_r32(common), req) == RESULT_SUCCESS;
 }

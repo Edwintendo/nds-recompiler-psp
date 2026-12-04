@@ -369,6 +369,8 @@ class Emitter:
         cnt = len(regs)
         if cnt == 0:
             return ""
+        if rn == 15:   # unpredictable on ARMv5; only seen when data is decoded as code
+            return f'NDS_WB(); rt_fatal(ctx, {hx(ins.addr)}, {hx(ins.raw)}, "LDM/STM based on PC");'
         start = {"ia": "base", "ib": "base + 4u", "da": f"base - {4 * cnt - 4}u", "db": f"base - {4 * cnt}u"}[mode]
         nb = f"base + {4 * cnt}u" if mode[0] == "i" else f"base - {4 * cnt}u"
         st = [f"uint32_t base = r{rn}, a = {start};"]
@@ -418,9 +420,16 @@ class Emitter:
         if ins["link"]:
             ret = ins.next | (1 if ins.thumb else 0)
             return f"{{ uint32_t t = {rm}; r14 = {hx(ret)}; NDS_WB(); rt_call(ctx, t); NDS_RL(); }}"
-        if ins["rm"] == LR:
-            return self.ret_seq(ins, "r14")
+        if ins["rm"] == LR or self.popped_just_before(ins, fn):
+            return self.ret_seq(ins, rm)
         return self.jump_seq(ins, rm, fn)
+
+    def popped_just_before(self, ins, fn):
+        """`pop {rX}; bx rX` is a return (Thumb code returning to ARM callers does this):
+        rX holds the LR the prologue pushed, even when we entered mid-function."""
+        p = fn.insns.get(ins.addr - (2 if ins.thumb else 4))
+        return (p is not None and p.kind == "block" and p.cond == ins.cond and p["load"] and p["rn"] == 13 and p["wb"]
+                and ins["rm"] in p["regs"] and p["mode"] == "ia")
 
     def e_swi(self, ins, fn):
         return f"NDS_WB(); rt_swi(ctx, {ins['num']}u, {hx(ins.addr)}); NDS_RL();"

@@ -1,3 +1,4 @@
+#include "nds_rt.h"
 #include <string.h>
 /* PC platform layer: logging to stderr, instant frames, optional frame limit (NDSRC_MAX_FRAMES). */
 #include "../plat.h"
@@ -34,6 +35,23 @@ void plat_frame_ready(void) {
         every = e ? atol(e) : 0;
         dir = getenv("NDSRC_SHOT_DIR");
         if (!dir) dir = ".";
+    }
+    {   /* NDSRC_PEEK=frame:addr:len[,frame:addr:len...]: hex dump of guest memory (indirect
+         * addresses: prefix addr with '*' to dump what the word at addr points to) */
+        const char *pk = getenv("NDSRC_PEEK");
+        for (const char *e = pk; e && *e; ) {
+            unsigned long long fr; char addr[32]; unsigned len;
+            if (sscanf(e, "%llu:%31[^:]:%x", &fr, addr, &len) == 3 && fr == frames + 1) {
+                uint32_t a = (uint32_t)strtoul(addr + (addr[0] == '*'), NULL, 16);
+                if (addr[0] == '*') a = rt_r32(a);
+                fprintf(stderr, "peek %llu %08x:", fr, a);
+                for (unsigned i = 0; i < len; i++)
+                    fprintf(stderr, "%s%02x", i % 16 ? " " : "\n  ", rt_r8(a + i));
+                fprintf(stderr, "\n");
+            }
+            e = strchr(e, ',');
+            if (e) e++;
+        }
     }
     {   /* NDSRC_DUMPIO=frame: print the 2D engine registers at that frame */
         const char *d = getenv("NDSRC_DUMPIO");
@@ -194,3 +212,4 @@ uint32_t plat_keys(void) {
     if (!init) { init = 1; presses_parse(getenv("NDSRC_PRESS")); }
     return presses_at(frames);
 }
+int plat_touch(int *x, int *y) { plat_keys(); return presses_touch(frames, x, y); }

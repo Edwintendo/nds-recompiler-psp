@@ -168,7 +168,7 @@ def _index_range(window, jump):
             continue
         if cur is not None and p.cond in _REL and (p.kind == "b" or is_jump):
             sig, rel = _REL[p.cond]
-            if not is_jump:
+            if not is_jump and not p.f.get("toward"):
                 rel = _NEG[rel]
             if cur[0] not in stale:
                 cons.setdefault(cur[0], []).append((sig, rel, cur[1]))
@@ -209,6 +209,15 @@ def recover_table(ins, image, decode_at, max_cases=1024):
         if p is None or p.next != (window[0].addr if window else ins.addr):
             break
         if p.kind == "b" and p.cond == COND_AL:
+            # `cmp rI, #n; bls table; b default; table: ...`: the guard branches over the
+            # default jump towards the table, so keep looking back past it
+            q = decode_at(image, a - step, ins.thumb)
+            if (not p["link"] and q is not None and q.kind == "b" and q.cond != COND_AL
+                    and not q["link"] and q["target"] == p.next and q.next == p.addr):
+                q.f["toward"] = True
+                window.insert(0, q)
+                a -= 2 * step
+                continue
             break
         if p.cond == COND_AL and (p.kind == "bx" or (p.kind == "block" and p["load"] and PC in p["regs"])):
             break   # previous function's return

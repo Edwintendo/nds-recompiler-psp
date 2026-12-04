@@ -1,0 +1,6 @@
+# Unix line endings everywhere (the build runs in Linux / Docker: make and sh break on CRLF),
+# except Windows batch files, which want CRLF.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.bin binary
+*.nds binary

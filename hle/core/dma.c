@@ -23,6 +23,9 @@ static void run(int ch) {
     uint32_t step = word ? 4 : 2;
     int dctl = (cnt >> 21) & 3, sctl = (cnt >> 23) & 3;
     if (n == 0) n = 0x200000;
+    /* card timing with repeat (the SDK's usual setup: count 1, repeat) moves one unit per
+     * word the card delivers, so it runs until the whole card block has been read */
+    if (timing == 5 && ((cnt >> 25) & 1)) n = 0x200000;
     /* fast path: words from RAM into the GX command FIFO (the bulk of 3D drawing) */
     if (word && timing != 5 && dst - 0x04000400u < 0x40u && (dctl == 2 || dctl == 3) && sctl == 0) {
         const uint8_t *sp = nds_mem_ptr(src, n * 4);

@@ -13,6 +13,8 @@ void plat_frame_ready(void);
  * bit 10 X, bit 11 Y. 1 = pressed. */
 uint32_t plat_keys(void);
 uint64_t plat_frame_count(void);
+/* Touch screen: 1 while the bottom screen is touched, at pixel (x, y). */
+int plat_touch(int *x, int *y);
 int plat_trace_threads(void);
 int plat_prof_range(unsigned long *from, unsigned long *to);   /* debug: indirect-call profile */                 /* debug: log thread switches */
 void plat_debug_where(const char *tag);        /* debug: log where the caller is */

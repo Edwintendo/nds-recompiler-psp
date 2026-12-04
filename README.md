@@ -58,6 +58,8 @@ hle/host/ or hle/psp/  platform layer
 
 ## Use
 
+On Windows with Docker Desktop: drag a `.nds` ROM onto `ndsrc.bat`. Otherwise:
+
 ```sh
 docker build -t ndsrc docker
 docker run --rm -v "${PWD}:/work" ndsrc python3 -m ndsrc init roms/GAME.nds      # -> games/<CODE>/

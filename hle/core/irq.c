@@ -79,10 +79,14 @@ void hle_irq_dispatch(NdsCtx *ctx) {
 
 /* One frame passes: VBlank starts, the IRQ is delivered if enabled. */
 void hle_timer_tick(void);
+void hle_pxi_vblank(void);
 void hle_halt(NdsCtx *ctx) {
     /* X/Y reach the ARM9 through the ARM7, in shared RAM (active low, bit 15 = lid closed) */
     uint32_t keys = plat_keys();
-    rt_w16(0x027FFFA8u, (uint16_t)(~keys & 0x0C00u));
+    rt_w16(0x027FFFA8u, (uint16_t)((~keys & 0x0C00u) | 0x2000u));
+    /* the ARM7 counts VBlanks in shared RAM (OS_GetVBlankCount); games time animations
+     * and play time by it (found in Egg of Time's runtime, a Chrono Trigger DS recomp) */
+    rt_w32(0x027FFC3Cu, rt_r32(0x027FFC3Cu) + 1);
     gx_vblank();
     plat_frame_ready();
     plat_wait_vblank();
@@ -90,8 +94,19 @@ void hle_halt(NdsCtx *ctx) {
     NDS_IO16(REG_VCOUNT) = 192;
     NDS_IO16(REG_DISPSTAT) |= 1;              /* in VBlank */
     hle_timer_tick();
+    hle_pxi_vblank();
     if (NDS_IO16(REG_DISPSTAT) & 8) hle_irq_raise(IRQ_VBLANK);
+    /* VCOUNT match: lines are not emulated, so it fires once per frame, with VBlank
+     * (some games pace themselves on it instead of VBlank, usually at line 192) */
+    if (NDS_IO16(REG_DISPSTAT) & 0x10) {   /* HBlank: also once per frame (no scanlines) */
+        NDS_IO16(REG_DISPSTAT) |= 2;
+        hle_irq_raise(1u << 1);
+    }
+    if (NDS_IO16(REG_DISPSTAT) & 0x20) {
+        NDS_IO16(REG_DISPSTAT) |= 4;
+        hle_irq_raise(1u << 2);
+    }
     hle_irq_dispatch(ctx);
-    NDS_IO16(REG_DISPSTAT) &= ~1u;
+    NDS_IO16(REG_DISPSTAT) &= ~7u;
     NDS_IO16(REG_VCOUNT) = 0;
 }

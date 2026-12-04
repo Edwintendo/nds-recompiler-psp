@@ -5,6 +5,7 @@
 #include "nds_rt.h"
 #include "../hle/plat.h"
 #include <stdlib.h>
+#include <stdio.h>
 #include "../hle/core/hle.h"
 
 /* ---- dispatch ---- */
@@ -94,8 +95,18 @@ void rt_call(NdsCtx *ctx, uint32_t target) {
     prof_hit(target);
     NdsFn fn = rt_lookup(target);
     if (!fn) {
-        plat_log("ndsrc: no translated function at %08x (%s). If it is real code, add it to the seeds file.\n",
-                 target & ~1u, (target & 1u) ? "thumb" : "arm");
+        /* only addresses where game code can live (ITCM, main RAM): a call through a null
+         * or garbage pointer is a bug elsewhere, not code to translate */
+        uint32_t a = target & ~1u;
+        int plausible = (a >= 0x01FF8000u && a < 0x02000000u) || (a >= 0x02000000u && a < 0x02400000u);
+        FILE *sf = plausible ? fopen("seeds_found.txt", "a") : NULL;   /* read by `ndsrc build` from patches/ */
+        if (sf) { fprintf(sf, "0x%08x %s\n", (unsigned)(target & ~1u), (target & 1u) ? "thumb" : "arm"); fclose(sf); }
+        if (plausible)
+            plat_log("ndsrc: no translated function at %08x (%s). It was added to seeds_found.txt:\n"
+                     "copy that file into the game's patches/ folder and build again.\n",
+                     a, (target & 1u) ? "thumb" : "arm");
+        else
+            plat_log("ndsrc: call to %08x, which cannot be code (a null or corrupt function pointer)\n", target);
         rt_fatal(ctx, target, 0, "unknown call target");
     }
     fn(ctx);

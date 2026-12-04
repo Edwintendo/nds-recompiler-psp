@@ -1,6 +1,7 @@
 """ndsrc command line.
 
-  python -m ndsrc init  GAME.nds [--dir games]     new game project (games/<CODE>/)
+  python -m ndsrc go    GAME.nds | games/<CODE>     init if needed, then build for the PSP
+  python -m ndsrc init  GAME.nds [--dir games] [--decomp DIR]   new game project (games/<CODE>/)
   python -m ndsrc build games/<CODE> [--pc] [--no-psp] [-j N] [--retranslate]
 
 Lower level:
@@ -33,6 +34,12 @@ def main(argv=None):
     p.add_argument("rom")
     p.add_argument("--dir", default="games", help="where projects live (default: games)")
     p.add_argument("--name", help="project folder name (default: the game code)")
+    p.add_argument("--decomp", help="a decompilation of this game (ds-decomp config/<CODE>/arm9): "
+                                    "its symbols.txt give every function and its name")
+    p = sub.add_parser("go", help="ROM or project in, PSP build out: init (if needed) + build")
+    p.add_argument("target", help="a .nds file or a games/<CODE> folder")
+    p.add_argument("-j", "--jobs", type=int)
+    p.add_argument("--decomp", help="as for init: use this decompilation's symbol files")
     p = sub.add_parser("build", help="translate (if needed) and build a game project")
     p.add_argument("project")
     p.add_argument("--pc", action="store_true", help="also build the PC version (Linux/WSL)")
@@ -60,8 +67,11 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "init":
         from .project import init
-        init(a.rom, a.dir, a.name)
+        init(a.rom, a.dir, a.name, a.decomp)
         return 0
+    if a.cmd == "go":
+        from .project import go
+        return go(a.target, jobs=a.jobs, decomp=a.decomp)
     if a.cmd == "build":
         from .project import build
         return build(a.project, psp=not a.no_psp, pc=a.pc, jobs=a.jobs, retranslate=a.retranslate)
@@ -73,9 +83,10 @@ def main(argv=None):
             img = Image.raw(f.read(), a.base, a.entry, a.thumb)
         img.overlays = []
 
-    seeds, names = set(), {}
+    seeds, names, all_seeds = set(), {}, set()
     for p in a.symbols + a.seeds:
         s, n = load_symbols(p)
+        all_seeds |= s           # addresses in overlays are used when those are discovered
         seeds |= {k for k in s if img.is_code(k[0])}
         names.update(n)
     from .hooks import load_hooks
@@ -85,6 +96,83 @@ def main(argv=None):
         print(f"{len(seeds)} seeds from symbol files and hooks")
 
     funcs = discover(img, seeds=seeds, names=names, scan_pointers=not a.no_scan)
+
+    # Overlays are discovered before anything is emitted, and calls between modules seed
+    # the other side: static functions that only overlays call (BL or code pointers) and
+    # overlay functions that the static module or other overlays call directly.
+    ov_data = getattr(img, "overlay_data", {})
+    ov_results = {}
+    if a.overlays != "none" and ov_data:
+        from .image import Image as _Image, Segment as _Segment
+        from .analysis.functions import at_function_start
+        wanted = sorted(set(ov_data) if a.overlays == "all" else {int(x) for x in a.overlays.split(",")} & set(ov_data))
+        ov_seeds = {oid: set() for oid in wanted}
+        ov_names = {}
+        oimgs = {}
+        for oid in wanted:
+            base, data, sinit = ov_data[oid]
+            oimgs[oid] = _Image(img.segments + [_Segment(base, data, f"ov{oid:03d}")], img.entry, img.entry_thumb)
+            if a.overlay_symbols:
+                sp = os.path.join(a.overlay_symbols, f"ov{oid:03d}", "symbols.txt")
+                if os.path.exists(sp):
+                    s_, n_ = load_symbols(sp)
+                    ov_seeds[oid] |= s_
+                    ov_names[oid] = n_
+            ov_seeds[oid] |= {k for k in all_seeds if base <= k[0] < base + len(data)}
+            for p_ in sinit:     # static initialisers of the overlay
+                ov_seeds[oid].add((p_ & ~1, bool(p_ & 1)))
+
+        def route(targets):
+            """split call targets outside the static module among the overlays"""
+            added = False
+            for t in targets:
+                for oid in wanted:
+                    base, data, _ = ov_data[oid]
+                    if not (base <= t[0] < base + len(data)) or t in ov_seeds[oid]:
+                        continue
+                    # overlays share addresses: only where the target looks like a function
+                    if t[1] or at_function_start(oimgs[oid], t[0]):
+                        ov_seeds[oid].add(t)
+                        added = True
+            return added
+
+        for rnd in range(4):
+            static_out = set()
+            for f in funcs:
+                static_out |= set(f.ext_calls) | {t for t in f.tails if not img.is_code(t[0])}
+            route(static_out)
+            known = {(f.addr, f.thumb) for f in funcs}
+            outside, cross = set(), set()
+            for oid in wanted:
+                base, data, _ = ov_data[oid]
+                ofuncs = discover(oimgs[oid], seeds=ov_seeds[oid], names=ov_names.get(oid, {}),
+                                  scan_pointers=not a.no_scan, region=(base, base + len(data)),
+                                  prefix=f"fn_o{oid:03d}", log=lambda *x: None)
+                ov_results[oid] = ofuncs
+                mine = lambda x: base <= x < base + len(data)
+                for f in ofuncs:
+                    for t in set(f.calls) | set(f.tails) | set(f.ext_calls):
+                        if mine(t[0]):
+                            continue
+                        if img.is_code(t[0]):
+                            if t not in known:
+                                outside.add(t)
+                        else:
+                            cross.add(t)
+                    for v in f.code_ptrs:   # pointers to static code (callbacks, constructors)
+                        t = (v & ~1, bool(v & 1))
+                        if mine(t[0]) or not img.is_code(t[0]) or t in known:
+                            continue
+                        if t[1] or at_function_start(img, t[0]):
+                            outside.add(t)
+            more_ov = route(cross)
+            if outside:
+                print(f"{len(outside)} static functions called only from overlays")
+                seeds |= outside
+                funcs = discover(img, seeds=seeds, names=names, scan_pointers=not a.no_scan)
+            if not outside and not more_ov:
+                break
+
     gen = os.path.join(a.out, "gen")
     os.makedirs(gen, exist_ok=True)
     for old in os.listdir(gen):
@@ -93,24 +181,11 @@ def main(argv=None):
     st = emit(img, funcs, gen, fold_literals=not a.no_fold, abi_calls=not a.exact, hooks=hooks)
     emitters = [st]
     all_funcs = list(funcs)
-
-    ov_data = getattr(img, "overlay_data", {})
-    if a.overlays != "none" and ov_data:
-        wanted = set(ov_data) if a.overlays == "all" else {int(x) for x in a.overlays.split(",")}
-        from .image import Image as _Image, Segment as _Segment
+    if ov_results:
         from .nds import overlay_hash
-        for oid in sorted(wanted & set(ov_data)):
-            base, data, sinit = ov_data[oid]
-            oimg = _Image(img.segments + [_Segment(base, data, f"ov{oid:03d}")], img.entry, img.entry_thumb)
-            oseeds, onames = set(), {}
-            if a.overlay_symbols:
-                sp = os.path.join(a.overlay_symbols, f"ov{oid:03d}", "symbols.txt")
-                if os.path.exists(sp):
-                    oseeds, onames = load_symbols(sp)
-            for p_ in sinit:     # static initialisers of the overlay
-                oseeds.add((p_ & ~1, bool(p_ & 1)))
-            ofuncs = discover(oimg, seeds=oseeds, names=onames, scan_pointers=not a.no_scan,
-                              region=(base, base + len(data)), prefix=f"fn_o{oid:03d}", log=lambda *x: None)
+        for oid in sorted(ov_results):
+            base, data, _ = ov_data[oid]
+            oimg, ofuncs = oimgs[oid], ov_results[oid]
             em = emit(oimg, ofuncs, gen, fold_literals=not a.no_fold, abi_calls=not a.exact, hooks=hooks,
                       ns=f"o{oid:03d}_", extern=st, signature=(base, len(data), overlay_hash(data)),
                       log=lambda *x: None)

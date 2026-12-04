@@ -22,6 +22,8 @@ class Function:
         self.labels = set()    # addresses that need a C label
         self.calls = set()     # (addr, thumb) direct call targets
         self.tails = set()     # (addr, thumb) tail-call targets
+        self.code_ptrs = set() # code addresses loaded from literal pools (bit 0 = Thumb)
+        self.ext_calls = set() # direct calls outside the image (static module -> overlay)
         self.notes = []
 
     @property
@@ -68,6 +70,7 @@ def _explore(image, fn, entries, scan_pointers, extra_seeds, max_insns=200000, b
             if scan_pointers and ins.kind == "mem" and "abs" in ins.f and ins["load"] and ins["size"] == 4:
                 v = image.r32(ins["abs"])
                 if v is not None and image.is_code(v & ~1):
+                    fn.code_ptrs.add(v)
                     th = bool(v & 1)
                     # an odd pointer into code is a Thumb code pointer; an even one must
                     # land on an ARM prologue to be trusted
@@ -89,6 +92,8 @@ def _explore(image, fn, entries, scan_pointers, extra_seeds, max_insns=200000, b
             elif kind == "call":
                 if image.is_code(data[0]):
                     fn.calls.add(data)
+                else:
+                    fn.ext_calls.add(data)   # into an overlay (not part of this image)
             elif kind == "table":
                 for s in data[1]:
                     fn.labels.add(s)
@@ -175,5 +180,30 @@ def discover(image, seeds=(), names=None, scan_pointers=True, log=print, region=
         entries |= new
     # final pass with the stable entry set
     for key in sorted(entries):
+        if key not in funcs:   # added by the last round when the round limit was reached
+            funcs[key] = Function(key[0], key[1], names.get(key), prefix)
         _explore(image, funcs[key], entries, False, set(), bounds=region)
     return [funcs[k] for k in sorted(entries)]
+
+
+def at_function_start(image, addr):
+    """Heuristic for an even code pointer: an ARM prologue, or the instruction before it
+    ends a function (BX LR, POP {..PC}, LDR PC,[SP],#4, unconditional B), possibly
+    followed by that function's literal pool."""
+    if addr % 4:
+        return False
+    if _is_prologue(image, addr, False):
+        return True
+    if decode_at(image, addr, False) is None:
+        return False
+    # walk back over a literal pool (small numbers and addresses) to the previous code
+    for k in range(1, 17):
+        w = image.r32(addr - 4 * k)
+        if w is None:
+            return False
+        if (w == 0xE12FFF1E or (w & 0xFFFF8000) == 0xE8BD8000 or w == 0xE49DF004
+                or (w & 0xFF000000) == 0xEA000000):
+            return True
+        if not (w < 0x10000 or (w >> 24) in (0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07)):
+            return False
+    return False

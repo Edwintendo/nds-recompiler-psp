@@ -27,6 +27,21 @@ games/A2DE/
 `generated/` is rewritten by every translation: do not edit it. Changes you want to keep
 go to `patches/` (see `patches/README.txt` in a project).
 
+## The easy way (Windows)
+
+1. Install and start Docker Desktop.
+2. Drag a `.nds` ROM onto `ndsrc.bat`.
+
+The first run builds the Docker image (a few minutes) and the game (several minutes);
+then Explorer opens `games/<CODE>/dist/psp`: copy its `PSP` folder to the root of the
+memory stick. To rebuild after changing something, drag the `games/<CODE>` folder onto
+`ndsrc.bat` (or the ROM again).
+
+If the game stops with "no translated function", it has written `seeds_found.txt` next
+to its EBOOT (or in `dist/pc`): copy that file into `games/<CODE>/patches/` and build
+again. Each round teaches the translator code it could not find on its own (code reached
+through addresses the game computes at run time).
+
 ## With Docker (Windows, macOS, Linux)
 
 Once:
@@ -36,6 +51,13 @@ docker build -t ndsrc docker
 ```
 
 Then, from the repository folder (PowerShell uses `${PWD}`, cmd uses `%cd%`):
+
+```
+docker run --rm -v "${PWD}:/work" ndsrc python3 -m ndsrc go roms/mygame.nds
+```
+
+`go` creates the project the first time and builds it; `init` and `build` do the two
+steps separately:
 
 ```
 docker run --rm -v "${PWD}:/work" ndsrc python3 -m ndsrc init roms/mygame.nds
@@ -54,8 +76,20 @@ then run the same commands without the `docker run ...` prefix.
 ## Symbol files
 
 The translator finds functions by itself, but symbol files from a decompilation project
-make the result much more complete (and give functions their real names in the
-generated C). In `project.toml`:
+make the result much more complete: every function is known before the game runs (no
+learning through seeds_found.txt) and gets its real name in the generated C.
+
+Decompilations made with ds-decomp (dsd) keep them in `config/<CODE>/arm9/`. Give the
+decompilation's folder once and NDSRC finds the files (ARM9, autoloads and overlays):
+
+```
+python -m ndsrc init GAME.nds --decomp ../nsmb-decomp
+python -m ndsrc go games/A2DE --decomp ../nsmb-decomp     # also works on a project
+```
+
+Some decompilations with these files: NSMB (A2DE), Super Mario 64 DS (tangOS-decomps),
+Dragon Quest IX. Without a decompilation, running `dsd init` on your own ROM writes the
+same files. By hand, in `project.toml`:
 
 ```
 [translate]
@@ -67,10 +101,12 @@ overlay_symbols = "../../decomp/config/A2DE/arm9/overlays"
 
 * NitroSDK games (nearly every commercial DS game) are the target. ARM9 code is
   translated; the ARM7 is replaced by HLE (sound, touch, card, firmware).
-* A new game usually needs a pack: the addresses of a few SDK functions that are hooked
-  (thread switching, card backup requests, touch screen). `packs/A2DE/hooks.txt` is the
-  example; the runtime stops with the address when it meets code it cannot run, and
-  `docs/STATUS.md` shows how NSMB was brought up.
+* Games need no pack: the SDK functions that must be replaced (thread context switching)
+  are found by their code (`ndsrc/sdk.py`, signatures built from the NitroSDK sources of
+  the pret/pokediamond decompilation), and the ARM7 services games use (card backup /
+  saves, touch screen, sound) are emulated at the PXI level, as the real ARM7 answers
+  them. NSMB runs this way to its levels. A pack (`packs/<CODE>/hooks.txt`) is still
+  read when there is one, for game-specific fixes.
 * Not supported yet: touch input, Wi-Fi, DSi-only games.
 
 ## Testing aids

@@ -140,10 +140,13 @@ void hle_os_load_context(NdsCtx *ctx) {
 
 /* End of OS_IrqHandler when a reschedule is pending: r0 = current thread, r1 = next
  * thread (each starts with its OSContext), r12 = OSi_ThreadInfo. */
-void hle_os_irq_thread_switch(NdsCtx *ctx) {
+static void irq_thread_switch(NdsCtx *ctx, uint32_t current_offset) {
     init_once(ctx);
     uint32_t curth = ctx->r[0], next = ctx->r[1];
-    rt_w32(ctx->r[12] + 4, next);   /* OSi_ThreadInfo.current = next */
+    rt_w32(ctx->r[12] + current_offset, next);   /* OSi_ThreadInfo.current = next */
     bind(cur, curth, ctx);
     switch_to(ctx, next);
 }
+void hle_os_irq_thread_switch(NdsCtx *ctx) { irq_thread_switch(ctx, 4); }
+/* Older SDKs (2004-2005) have one more field before OSThreadInfo.current. */
+void hle_os_irq_thread_switch_old(NdsCtx *ctx) { irq_thread_switch(ctx, 8); }

@@ -323,4 +323,6 @@ uint32_t plat_keys(void) {
     if (b & PSP_CTRL_SQUARE) k |= 0x800;
     return k | presses_at(frames);
 }
+/* No touch control on the PSP yet; press.txt can script touches for testing. */
+int plat_touch(int *x, int *y) { plat_keys(); return presses_touch(frames, x, y); }
 int plat_prof_range(unsigned long *from, unsigned long *to) { (void)from; (void)to; return 0; }
