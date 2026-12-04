@@ -6,7 +6,7 @@ NDSRC := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 OUT ?= build
 
 GEN_C := $(wildcard $(OUT)/gen/*.c)
-RT_C := runtime/nds_rt.c runtime/nds_mem.c hle/core/io.c hle/core/irq.c hle/core/bios.c hle/core/boot.c hle/core/rom.c hle/core/thread.c hle/core/card.c hle/core/cart.c hle/core/dma.c hle/core/generic.c hle/core/pxi.c \
+RT_C := runtime/nds_rt.c runtime/nds_mem.c hle/core/io.c hle/core/irq.c hle/core/bios.c hle/core/boot.c hle/core/rom.c hle/core/thread.c hle/core/card.c hle/core/cart.c hle/core/dma.c hle/core/generic.c hle/core/pxi.c hle/core/vram.c hle/core/gpu2d.c hle/core/gx.c hle/core/gpu3d.c hle/core/timer.c \
         hle/psp/plat_psp.c hle/psp/main_psp.c
 
 TARGET = $(OUT)/ndsrc
@@ -14,7 +14,7 @@ OBJS = $(GEN_C:.c=.o) $(addprefix $(NDSRC)/,$(RT_C:.c=.o))
 
 INCDIR = $(NDSRC)/runtime $(NDSRC)/hle/core
 CFLAGS = -O2 -G0 -std=gnu11 -fwrapv -fno-strict-aliasing -w
-LIBS = -lpspdebug -lpspdisplay -lpspge -lpspctrl
+LIBS = -lpspdebug -lpspdisplay -lpspge -lpspctrl -lm
 
 EXTRA_TARGETS = $(OUT)/EBOOT.PBP
 PSP_EBOOT = $(OUT)/EBOOT.PBP

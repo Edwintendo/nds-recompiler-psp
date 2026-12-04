@@ -20,7 +20,7 @@ MAGIC_LR = 0x02FFFFF0
 DUMP_LEN = 0x400
 
 RUNTIME_SRC = ["runtime/nds_rt.c", "runtime/nds_mem.c", "hle/core/io.c", "hle/core/irq.c",
-               "hle/core/bios.c", "hle/core/rom.c", "hle/core/cart.c", "hle/core/dma.c", "hle/core/pxi.c",
+               "hle/core/bios.c", "hle/core/rom.c", "hle/core/cart.c", "hle/core/dma.c", "hle/core/pxi.c", "hle/core/vram.c", "hle/core/gpu2d.c", "hle/core/gx.c", "hle/core/gpu3d.c", "hle/core/timer.c",
                "hle/host/plat_host.c", "tests/harness/test_main.c"]
 
 _REGS = [getattr(A, f"UC_ARM_REG_R{i}") for i in range(13)] + [A.UC_ARM_REG_SP, A.UC_ARM_REG_LR, A.UC_ARM_REG_PC]
@@ -91,7 +91,7 @@ def run_translated(code, entry, thumb, regs, data, cpsr_flags, seeds=(), workdir
         f.write(mem)
     exe = os.path.join(wd, "t")
     srcs = [os.path.join(wd, x) for x in files] + [os.path.join(ROOT, s) for s in RUNTIME_SRC]
-    cmd = ["gcc", "-O1", "-w", "-std=gnu11", "-fwrapv", "-fno-strict-aliasing", f"-I{ROOT}/runtime", f"-I{ROOT}/hle/core", "-o", exe] + srcs
+    cmd = ["gcc", "-O1", "-w", "-std=gnu11", "-fwrapv", "-fno-strict-aliasing", f"-I{ROOT}/runtime", f"-I{ROOT}/hle/core", "-o", exe] + srcs + ["-lm"]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError("gcc failed:\n" + r.stderr[:4000])

@@ -19,6 +19,37 @@ void plat_exit(int code) {
     exit(code);
 }
 
+/* Screenshots: NDSRC_SHOT_EVERY=n writes both screens every n frames as
+ * NDSRC_SHOT_DIR/frame_NNNNNN.ppm (top above bottom, 256x384). */
+#include "../core/gpu.h"
+#include "../core/gx.h"
+void plat_frame_ready(void) {
+    static long every = -2;
+    static const char *dir;
+    if (every == -2) {
+        const char *e = getenv("NDSRC_SHOT_EVERY");
+        every = e ? atol(e) : 0;
+        dir = getenv("NDSRC_SHOT_DIR");
+        if (!dir) dir = ".";
+    }
+    if (every <= 0 || (frames + 1) % every) return;
+    gpu3d_render();
+    gpu2d_render();
+    char path[512];
+    snprintf(path, sizeof path, "%s/frame_%06llu.ppm", dir, (unsigned long long)frames + 1);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n256 384\n255\n");
+    for (int s = 0; s < 2; s++) {
+        const uint32_t *src = s ? gpu_bottom : gpu_top;
+        for (int i = 0; i < 256 * 192; i++) {
+            uint8_t px[3] = { (uint8_t)(src[i] >> 16), (uint8_t)(src[i] >> 8), (uint8_t)src[i] };
+            fwrite(px, 1, 3, f);
+        }
+    }
+    fclose(f);
+}
+
 void plat_wait_vblank(void) {
     static long max = -2;
     if (max == -2) {
@@ -79,6 +110,11 @@ void plat_co_switch(PlatCo *from, PlatCo *to) {
 
 int plat_trace_threads(void) { return getenv("NDSRC_TRACE_THREADS") != NULL; }
 
+int plat_prof_range(unsigned long *from, unsigned long *to) {
+    const char *e = getenv("NDSRC_PROF");
+    return e && sscanf(e, "%lu:%lu", from, to) == 2;
+}
+
 void plat_debug_where(const char *tag) {
     void *bt[24];
     int n = backtrace(bt, 24);
@@ -94,4 +130,29 @@ void plat_debug_where(const char *tag) {
     }
     plat_log("%s:%s\n", tag, line);
     free(sym);
+}
+
+/* Scripted input: NDSRC_PRESS="frame:mask[:frames],..." (default 6 frames). Masks use
+ * plat_keys bits: A=0x1 B=0x2 SELECT=0x4 START=0x8 RIGHT=0x10 LEFT=0x20 UP=0x40
+ * DOWN=0x80 R=0x100 L=0x200 X=0x400 Y=0x800. */
+uint32_t plat_keys(void) {
+    static int n = -1;
+    static struct { unsigned long at, mask, len; } ev[256];
+    if (n < 0) {
+        n = 0;
+        const char *e = getenv("NDSRC_PRESS");
+        while (e && *e && n < 256) {
+            unsigned long at = 0, mask = 0, len = 6;
+            int used = 0;
+            if (sscanf(e, "%lu:%li%n", &at, (long *)&mask, &used) < 2) break;
+            e += used;
+            if (*e == ':') { e++; len = strtoul(e, (char **)&e, 10); }
+            ev[n].at = at; ev[n].mask = mask; ev[n].len = len; n++;
+            if (*e == ',') e++;
+        }
+    }
+    uint32_t k = 0;
+    for (int i = 0; i < n; i++)
+        if (frames >= ev[i].at && frames < ev[i].at + ev[i].len) k |= (uint32_t)ev[i].mask;
+    return k;
 }

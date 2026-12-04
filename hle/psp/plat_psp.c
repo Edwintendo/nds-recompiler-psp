@@ -27,6 +27,8 @@ void plat_exit(int code) {
     for (;;) sceKernelSleepThread();
 }
 
+void plat_frame_ready(void) {}
+
 void plat_wait_vblank(void) {
     sceDisplayWaitVblankStart();
     frames++;
@@ -80,3 +82,27 @@ void plat_co_switch(PlatCo *from, PlatCo *to) {
 
 int plat_trace_threads(void) { return 0; }
 void plat_debug_where(const char *tag) { plat_log("%s\n", tag); }
+
+/* PSP pad -> DS buttons, Nintendo layout: Circle=A, Cross=B, Triangle=X, Square=Y. */
+#include <pspctrl.h>
+uint32_t plat_keys(void) {
+    static int init;
+    if (!init) { sceCtrlSetSamplingCycle(0); sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG); init = 1; }
+    SceCtrlData pad;
+    sceCtrlPeekBufferPositive(&pad, 1);
+    uint32_t b = pad.Buttons, k = 0;
+    if (b & PSP_CTRL_CIRCLE) k |= 0x001;
+    if (b & PSP_CTRL_CROSS) k |= 0x002;
+    if (b & PSP_CTRL_SELECT) k |= 0x004;
+    if (b & PSP_CTRL_START) k |= 0x008;
+    if (b & PSP_CTRL_RIGHT || pad.Lx > 200) k |= 0x010;
+    if (b & PSP_CTRL_LEFT || pad.Lx < 56) k |= 0x020;
+    if (b & PSP_CTRL_UP || pad.Ly < 56) k |= 0x040;
+    if (b & PSP_CTRL_DOWN || pad.Ly > 200) k |= 0x080;
+    if (b & PSP_CTRL_RTRIGGER) k |= 0x100;
+    if (b & PSP_CTRL_LTRIGGER) k |= 0x200;
+    if (b & PSP_CTRL_TRIANGLE) k |= 0x400;
+    if (b & PSP_CTRL_SQUARE) k |= 0x800;
+    return k;
+}
+int plat_prof_range(unsigned long *from, unsigned long *to) { (void)from; (void)to; return 0; }

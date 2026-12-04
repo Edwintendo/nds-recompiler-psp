@@ -19,14 +19,24 @@ What happens when it runs on the PC:
 4. Touch screen init (hooked: accepted, no touch input).
 5. Sound: SND_Init and command lists accepted by the HLE ARM7 (no audio).
 6. Threads: main, card, sound, idle and the game thread, as coroutines.
-7. `App::gameLoop` runs; the first scene (overlay 9) is created and starts drawing 3D
-   models through `Ns_3dDrawableDraw` → `MI_SendGXCommandAsyncFast`.
+7. `App::gameLoop` runs every scene so far tried: Nintendo logo, title screen and
+   "Select a Game" menu, file select, the intro cutscene (3D), the World 1 map (3D),
+   the "World 1-1" intro and **level 1-1 itself**: Mario runs, jumps, the timer counts
+   down, an enemy kills him and the game goes back to the map with one life less.
 
-**Where it stops:** a GX FIFO interrupt arrives after the SDK has removed its handler
-(a null handler is called). The cause is that the FIFO is modelled as always empty, so
-its level-triggered "less than half full" interrupt is always asserted. The fix comes
-with the 3D engine: a FIFO with a real fill level (it drains as the renderer consumes
-commands).
+Video: 2D engines A/B (text, affine and extended BGs, sprites, blending, master
+brightness) and a software 3D renderer (geometry engine, all texture formats, toon /
+highlight shading, alpha test and blending), all on the CPU. Timers 0-3 run on a
+virtual clock (frames plus a small step per timer read), which is what OS_GetTick and
+OS alarms need.
+
+Not there yet: audio (commands are accepted, nothing plays), touch input, PSP display
+output and per-scene overlay loading on the PSP (all overlays together are ~25 MB of
+MIPS).
+
+Debugging on the PC: `NDSRC_PRESS="frame:mask[:len],..."` (DS key bits), `NDSRC_SHOT_EVERY`
++ `NDSRC_SHOT_DIR` (PPM screenshots of both screens), `NDSRC_MAX_FRAMES`,
+`NDSRC_PROF=a:b` (indirect-call profile over a frame range), `NDSRC_TRACE_THREADS`.
 
 Hooks currently needed (see `packs/A2DE/hooks.txt`): thread switching (3), card backup
 requests (1), touch screen (3).

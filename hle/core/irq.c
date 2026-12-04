@@ -12,6 +12,7 @@
 #include "hle.h"
 #include "../../runtime/nds_io.h"
 #include "../plat.h"
+#include "gx.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -77,11 +78,18 @@ void hle_irq_dispatch(NdsCtx *ctx) {
 }
 
 /* One frame passes: VBlank starts, the IRQ is delivered if enabled. */
+void hle_timer_tick(void);
 void hle_halt(NdsCtx *ctx) {
+    /* X/Y reach the ARM9 through the ARM7, in shared RAM (active low, bit 15 = lid closed) */
+    uint32_t keys = plat_keys();
+    rt_w16(0x027FFFA8u, (uint16_t)(~keys & 0x0C00u));
+    gx_vblank();
+    plat_frame_ready();
     plat_wait_vblank();
     ctx->cycles += 560190;                    /* ARM9 cycles per frame at 33.51 MHz (bus clock) */
     NDS_IO16(REG_VCOUNT) = 192;
     NDS_IO16(REG_DISPSTAT) |= 1;              /* in VBlank */
+    hle_timer_tick();
     if (NDS_IO16(REG_DISPSTAT) & 8) hle_irq_raise(IRQ_VBLANK);
     hle_irq_dispatch(ctx);
     NDS_IO16(REG_DISPSTAT) &= ~1u;

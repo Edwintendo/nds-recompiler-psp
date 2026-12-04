@@ -45,15 +45,26 @@ def load_rom(path, log=print):
         log(f"  {len(overlays)} ARM9 overlays")
     img = Image(segs, entry, False)
     img.title, img.game_code, img.overlays, img.overlay_data = title, code, ov_info, ov_data
+    # What the runtime loads is the ARM9 binary as the BIOS leaves it in RAM: one block
+    # at its load address, decompressed (so its "compressed end" field is 0), with the
+    # autoload blocks still in their storage area. crt0 copies them to ITCM/DTCM itself;
+    # loading them pre-placed would be undone by that copy.
+    # Binaries without SDK module parameters (homebrew, tests) have no autoload blocks:
+    # the pre-placed segments are already the boot image.
+    try:
+        img.boot_segments = [Segment(rom.arm9RamAddress, arm9.save(compress=False), "arm9-boot")]
+    except (TypeError, ValueError):
+        img.boot_segments = None
     return img
 
 
 def write_image(img, path):
     """NDSI v1 container read by hle/core/boot.c."""
+    segs = getattr(img, "boot_segments", None) or img.segments
     with open(path, "wb") as f:
         f.write(b"NDSI")
-        f.write(struct.pack("<III", 1, img.entry | (1 if img.entry_thumb else 0), len(img.segments)))
-        for s in img.segments:
+        f.write(struct.pack("<III", 1, img.entry | (1 if img.entry_thumb else 0), len(segs)))
+        for s in segs:
             f.write(struct.pack("<II", s.base, len(s.data)))
             f.write(s.data)
 

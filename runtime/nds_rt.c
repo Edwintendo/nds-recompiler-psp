@@ -4,6 +4,7 @@
  */
 #include "nds_rt.h"
 #include "../hle/plat.h"
+#include <stdlib.h>
 #include "../hle/core/hle.h"
 
 /* ---- dispatch ---- */
@@ -49,7 +50,40 @@ NdsFn rt_lookup(uint32_t guest) {
     return overlay_lookup(guest);
 }
 
+/* Debug profile of indirect calls: NDSRC_PROF=first:last frames, dumped at the end. */
+#define PROF_SLOTS 4096
+static struct { uint32_t guest, count; } prof[PROF_SLOTS];
+static int prof_on = -1;
+static unsigned long prof_from, prof_to;
+
+static void prof_dump(void) {
+    for (int k = 0; k < 40; k++) {
+        int best = -1;
+        for (int i = 0; i < PROF_SLOTS; i++)
+            if (prof[i].count && (best < 0 || prof[i].count > prof[best].count)) best = i;
+        if (best < 0) break;
+        plat_log("prof %08x %u\n", prof[best].guest, prof[best].count);
+        prof[best].count = 0;
+    }
+}
+
+static void prof_hit(uint32_t guest) {
+    if (prof_on < 0) {
+        prof_on = plat_prof_range(&prof_from, &prof_to);
+        if (prof_on) atexit(prof_dump);
+    }
+    if (!prof_on) return;
+    uint64_t f = plat_frame_count();
+    if (f < prof_from || f > prof_to) return;
+    uint32_t h = (guest * 2654435761u) >> 20;
+    for (int i = 0; i < PROF_SLOTS; i++) {
+        uint32_t k = (h + i) & (PROF_SLOTS - 1);
+        if (prof[k].guest == guest || !prof[k].count) { prof[k].guest = guest; prof[k].count++; return; }
+    }
+}
+
 void rt_call(NdsCtx *ctx, uint32_t target) {
+    prof_hit(target);
     NdsFn fn = rt_lookup(target);
     if (!fn) {
         plat_log("ndsrc: no translated function at %08x (%s). If it is real code, add it to the seeds file.\n",

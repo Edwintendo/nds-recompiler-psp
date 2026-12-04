@@ -8,6 +8,9 @@
  */
 #include "nds_io.h"
 #include "../core/hle.h"
+#include "../core/vram.h"
+#include "../core/gx.h"
+#include "../plat.h"
 #include <string.h>
 
 uint8_t nds_io[NDS_IO_SIZE] __attribute__((aligned(8)));
@@ -62,6 +65,8 @@ uint32_t hle_pxi_recv(void);
 void hle_cart_start(uint32_t ctrl);
 uint32_t hle_cart_read_data(void);
 void hle_dma_write_cnt(int ch);
+uint32_t hle_timer_read(uint32_t off, int size);
+void hle_timer_write(uint32_t off, uint32_t val, int size);
 
 /* The GX FIFO is always empty here, so its "less than half full" / "empty" interrupt
  * condition holds whenever it is enabled in GXSTAT (bits 30-31). */
@@ -74,6 +79,12 @@ uint32_t nds_io_read(uint32_t a, int size) {
     if (off == 0x100010) return hle_cart_read_data();
     if (off == 0x100000) return hle_pxi_recv();
     if (off == 0x184) return hle_pxi_read_cnt();
+    if (off >= 0x100 && off < 0x110) return hle_timer_read(off, size);
+    if (off == 0x130 || off == 0x131) {   /* KEYINPUT, active low */
+        uint32_t v = ~plat_keys() & 0x3FFu;
+        return off == 0x130 ? v : v >> 8;
+    }
+    if (off >= 0x604 && off < 0x6A4) return gx_read(off) >> ((off & 3) * 8);
     if (off >= 0x600 && off < 0x604) {
         /* GXSTAT: geometry engine idle, command FIFO empty (no 3D renderer yet) */
         uint32_t v = (NDS_IO32(0x600) & 0xC0000000u) | (1u << 25) | (1u << 26);
@@ -90,7 +101,10 @@ uint32_t nds_io_read(uint32_t a, int size) {
 void nds_io_write(uint32_t a, uint32_t v, int size) {
     uint32_t off = a & 0xFFFFFF;
     if (off + size > NDS_IO_SIZE) return;
+    if (off >= 0x400 && off < 0x440 && size == 4) { gx_fifo_write(v); hle_gx_fifo_irq(); return; }
+    if (off >= 0x440 && off < 0x600 && size == 4) { gx_port_write((off - 0x400) >> 2, v); return; }
     if (off == 0x184) { hle_pxi_write_cnt(v); return; }
+    if (off >= 0x100 && off < 0x110) { hle_timer_write(off, v, size); hle_irq_poll(); return; }
     if (off == 0x188) { hle_pxi_send(v); return; }
     if (off >= REG_IF && off < REG_IF + 4) {       /* write 1 to clear */
         uint32_t m = (size == 4) ? v : (size == 2 ? v << ((off & 2) * 8) : v << ((off & 3) * 8));
@@ -108,6 +122,7 @@ void nds_io_write(uint32_t a, uint32_t v, int size) {
         hle_dma_write_cnt((off - 0xB0) / 12);   /* write reached the enable bit */
     if ((off >= REG_IME && off < REG_IME + 4) || (off >= REG_IE && off < REG_IE + 4)) hle_irq_poll();
     if (off >= 0x400 && off < 0x604) hle_gx_fifo_irq();   /* GX FIFO written or GXSTAT IRQ mode set */
+    if (off < 0x24A && off + size > 0x240) vram_remap();   /* VRAMCNT_A..I */
     if (off >= REG_DIVCNT && off < 0x2A0) div_update();
     else if (off >= REG_SQRTCNT && off < 0x2C0 && !(off >= 0x2B4 && off < 0x2B8)) sqrt_update();
 }

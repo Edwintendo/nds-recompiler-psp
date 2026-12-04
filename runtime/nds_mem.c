@@ -1,11 +1,11 @@
 /*
  * DS ARM9 memory map (slow paths). Main RAM and DTCM have inline fast paths in nds_rt.h.
  *
- * VRAM is modelled as flat per-region buffers for now; bank mapping (VRAMCNT) is the
- * job of the future render HLE, which will own these buffers.
+ * VRAM goes through the bank mapping in hle/core/vram.c.
  */
 #include "nds_rt.h"
 #include "nds_io.h"
+#include "../hle/core/vram.h"
 #include <string.h>
 
 static uint8_t main_ram[NDS_MAIN_SIZE] __attribute__((aligned(64)));
@@ -14,8 +14,6 @@ static uint8_t dtcm_ram[NDS_DTCM_SIZE] __attribute__((aligned(64)));
 static uint8_t wram[NDS_WRAM_SIZE] __attribute__((aligned(64)));
 static uint8_t palette[0x800] __attribute__((aligned(64)));
 static uint8_t oam[0x800] __attribute__((aligned(64)));
-static uint8_t vram_bg_a[0x80000], vram_bg_b[0x20000], vram_obj_a[0x40000], vram_obj_b[0x20000];
-static uint8_t vram_lcdc[0xA4000];
 
 uint8_t *nds_main = main_ram;
 uint8_t *nds_itcm = itcm_ram;
@@ -44,7 +42,7 @@ void nds_mem_init(void) {
     memset(wram, 0, sizeof wram);
     memset(palette, 0, sizeof palette);
     memset(oam, 0, sizeof oam);
-    nds_mem_remap();
+    vram_init();   /* also rebuilds the page table */
 }
 
 uint32_t *rt_blkr_slow(uint32_t a, uint32_t bytes) {
@@ -65,14 +63,12 @@ static uint8_t *region(uint32_t a, uint32_t *size) {
     case 0x03: *size = NDS_WRAM_SIZE; return wram + (a & (NDS_WRAM_SIZE - 1));
     case 0x05: *size = 0x800; return palette + (a & 0x7FF);
     case 0x07: *size = 0x800; return oam + (a & 0x7FF);
-    case 0x06:
-        switch ((a >> 20) & 0xF) {
-        case 0x0: case 0x1: *size = sizeof vram_bg_a; return vram_bg_a + (a % sizeof vram_bg_a);
-        case 0x2: case 0x3: *size = sizeof vram_bg_b; return vram_bg_b + (a % sizeof vram_bg_b);
-        case 0x4: case 0x5: *size = sizeof vram_obj_a; return vram_obj_a + (a % sizeof vram_obj_a);
-        case 0x6: case 0x7: *size = sizeof vram_obj_b; return vram_obj_b + (a % sizeof vram_obj_b);
-        default:            *size = sizeof vram_lcdc; return vram_lcdc + ((a & 0xFFFFF) % sizeof vram_lcdc);
-        }
+    case 0x06: {
+        uint8_t *p = vram_ptr(a);
+        if (!p) return NULL;
+        *size = VRAM_PAGE_SIZE;
+        return p;
+    }
     }
     return NULL;
 }
