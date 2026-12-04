@@ -153,7 +153,7 @@ static void draw(const GxFrame *f, const GxPoly *p, int blend_on, int atest, uin
     float vw = (float)(vx2 - vx1 + 1), vh = (float)(vy2 - vy1 + 1);
     SV sv[10];
     for (int i = 0; i < p->n; i++) {
-        const GxVertex *v = &p->v[i];
+        const GxVertex *v = &f->vert[p->first + i];
         float iw = 1.0f / v->w;
         sv[i].x = (v->x * iw + 1) * vw * 0.5f + vx1;
         sv[i].y = 191 - ((v->y * iw + 1) * vh * 0.5f + vy1) + 1;

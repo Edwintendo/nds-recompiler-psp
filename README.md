@@ -6,9 +6,10 @@ program: a PC binary for debugging, or a PSP homebrew `EBOOT.PBP`.
 
 **Status: work in progress.** The CPU side is tested bit for bit against an ARM946E-S
 model. New Super Mario Bros. (USA) translates completely (static module + all 131
-overlays, ~15,800 functions), boots through NitroSDK initialisation, runs its four
-threads and starts its first scene, drawing 3D models — with no picture yet, because
-the 2D/3D renderers do not exist. The PSP build runs in PPSSPP in PSP-1000 mode.
+overlays, ~15,800 functions) and is playable on the PC build: menus, the World 1 map
+and level 1-1, with 2D and 3D graphics and sound (an HLE of the SDK's ARM7 sound
+driver). The PSP build runs in PPSSPP in PSP-1000 mode with picture, sound and overlay
+code loaded on demand, still well below full speed.
 See [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## How it works
@@ -45,7 +46,13 @@ hle/host/ or hle/psp/  platform layer
 * **Threads**: NitroSDK threads run as host coroutines (ucontext on the PC, PSP threads
   on the PSP); OS_SaveContext / OS_LoadContext and the IRQ-time switch are hooked.
 * **Overlays** are translated into their own namespaces; the runtime recognises which
-  overlay is in RAM by a hash of its first bytes.
+  overlay is in RAM by a hash of its first bytes. On the PSP each overlay's code is a
+  separate relocatable object (`ovl/oNNN.o`) loaded from the memory stick while the
+  overlay is in DS RAM and freed when it leaves, so memory use follows the game's.
+* **Video**: software renderers for both 2D engines and the 3D engine; on the PSP the
+  two screens are drawn by the GU from one BGR555 texture (L+R+Select changes layout).
+* **Sound**: the ARM7 sound driver is replaced by a sequencer/mixer (`hle/core/snd.c`)
+  that plays the game's SSEQ/SBNK/SWAR data straight from main RAM.
 * **HLE hooks** replace guest functions or single instructions with C. Game-specific
   addresses live in a pack (`packs/<game code>/hooks.txt`).
 
@@ -63,8 +70,9 @@ make -f mk/Makefile.host OUT=build/game
 build/game/ndsrc_host build/game/nds_image.bin GAME.nds save.bin
 
 # PSP build (pspdev toolchain in PATH)
-make -f mk/Makefile.psp OUT=build/game
-# copy EBOOT.PBP, nds_image.bin and your ROM renamed game.nds to ms0:/PSP/GAME/NDSRC/
+make -f mk/Makefile.psp OUT=build/game -j$(nproc)
+# copy build/game/psp/EBOOT.PBP, build/game/psp/syms.txt, the build/game/psp/ovl folder,
+# build/game/nds_image.bin and your ROM renamed game.nds to ms0:/PSP/GAME/NDSRC/
 ```
 
 `build/game/report.txt` lists the segments, the number of functions and overlays.

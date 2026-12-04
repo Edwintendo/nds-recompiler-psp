@@ -30,11 +30,19 @@ highlight shading, alpha test and blending), all on the CPU. Timers 0-3 run on a
 virtual clock (frames plus a small step per timer read), which is what OS_GetTick and
 OS alarms need.
 
-Not there yet: audio (commands are accepted, nothing plays), touch input, PSP display
-output and per-scene overlay loading on the PSP (all overlays together are ~25 MB of
-MIPS).
+Sound: the SDK's sequence player runs as HLE (`hle/core/snd.c`): music and sound effects
+play from the game's own SSEQ/SBNK/SWAR data; on the PC `NDSRC_WAV=file.wav` records it.
 
-Debugging on the PC: `NDSRC_PRESS="frame:mask[:len],..."` (DS key bits), `NDSRC_SHOT_EVERY`
+On the PSP (PPSSPP, PSP-1000 mode): boots, Nintendo logo, title screen and menus with
+picture and sound; overlay code is loaded from `ovl/` as the game loads overlays (for
+example 0, 1, 9, 11 and 54 around the title screen) and freed when they leave DS RAM.
+Speed: 12-38 DS frames per second depending on the scene, limited by the software 2D
+renderer (see ROADMAP). Testing aids on the PSP: `press.txt` (same format as
+NDSRC_PRESS) and `shot_every.txt` (N: save both screens every N frames to `shots/`).
+
+Not there yet: touch input, a GE renderer, full speed on the PSP.
+
+Debugging on the PC: `NDSRC_WAV=file.wav`, `NDSRC_PRESS="frame:mask[:len],..."` (DS key bits), `NDSRC_SHOT_EVERY`
 + `NDSRC_SHOT_DIR` (PPM screenshots of both screens), `NDSRC_MAX_FRAMES`,
 `NDSRC_PROF=a:b` (indirect-call profile over a frame range), `NDSRC_TRACE_THREADS`.
 

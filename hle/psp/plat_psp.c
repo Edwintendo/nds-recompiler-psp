@@ -7,6 +7,8 @@
 #include <stdio.h>
 
 static uint64_t frames;
+static int behind(void);
+static int video_on;
 static FILE *logf;
 
 void plat_log(const char *fmt, ...) {
@@ -15,7 +17,7 @@ void plat_log(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    pspDebugScreenPrintf("%s", buf);
+    if (!video_on) pspDebugScreenPrintf("%s", buf);
     if (!logf) logf = fopen("ndsrc_log.txt", "w");
     if (logf) { fputs(buf, logf); fflush(logf); }
 }
@@ -27,11 +29,154 @@ void plat_exit(int code) {
     for (;;) sceKernelSleepThread();
 }
 
-void plat_frame_ready(void) {}
+/* ---- video: both DS screens drawn with the GU straight from gpu_screens ----
+ * Layouts (L+R+Select cycles): both screens side by side, 240x180 each; top screen
+ * large with the bottom one small; bottom screen large with the top one small. */
+#include <pspgu.h>
+#include <sys/stat.h>
+#include <malloc.h>
+#include <string.h>
+#include "../core/gpu.h"
+#include "../core/gx.h"
+
+#define BUF_W 512
+static unsigned int __attribute__((aligned(16))) gu_list[16384];
+static int layout, combo_held;
+static uint32_t drawn_since;
+static uint64_t us_3d, us_2d, us_blit;
+static int frameskip = 3;        /* most frames skipped in a row when running slow */
+
+typedef struct { float u, v; float x, y, z; } Vtx;
+
+static void video_init(void) {
+    sceGuInit();
+    sceGuStart(GU_DIRECT, gu_list);
+    sceGuDrawBuffer(GU_PSM_8888, (void *)0, BUF_W);
+    sceGuDispBuffer(480, 272, (void *)(BUF_W * 272 * 4), BUF_W);
+    sceGuOffset(2048 - 240, 2048 - 136);
+    sceGuViewport(2048, 2048, 480, 272);
+    sceGuScissor(0, 0, 480, 272);
+    sceGuEnable(GU_SCISSOR_TEST);
+    sceGuDisable(GU_DEPTH_TEST);
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuFinish();
+    sceGuSync(0, 0);
+    sceDisplayWaitVblankStart();
+    sceGuDisplay(GU_TRUE);
+    video_on = 1;
+}
+
+static void quad(float sx, float sy, float sw, float sh, float x, float y, float w, float h) {
+    Vtx *v = sceGuGetMemory(2 * sizeof(Vtx));
+    v[0] = (Vtx){ sx, sy, x, y, 0 };
+    v[1] = (Vtx){ sx + sw, sy + sh, x + w, y + h, 0 };
+    sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2, 0, v);
+}
+
+/* Testing aid: shot_every.txt holding N makes every Nth frame be rendered and saved as
+ * shots/frame_NNNNNN.ppm (both screens, 256x384), like NDSRC_SHOT_EVERY on the PC. */
+static void test_shot(void) {
+    static int every = -1;
+    if (every < 0) {
+        every = 0;
+        FILE *f = fopen("shot_every.txt", "rb");
+        if (f) { if (fscanf(f, "%d", &every) != 1) every = 0; fclose(f); mkdir("shots", 0777); }
+    }
+    if (every <= 0 || frames % every) return;
+    gpu3d_render();
+    gpu2d_render();
+    char path[64];
+    snprintf(path, sizeof path, "shots/frame_%06u.ppm", (unsigned)frames);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n256 384\n255\n");
+    static uint8_t line[256 * 3];
+    for (int y = 0; y < 384; y++) {
+        for (int x = 0; x < 256; x++) {
+            uint32_t c = gpu_rgb888(gpu_screens[0][y * 256 + x]);
+            line[x * 3] = c >> 16; line[x * 3 + 1] = c >> 8; line[x * 3 + 2] = c;
+        }
+        fwrite(line, 1, sizeof line, f);
+    }
+    fclose(f);
+}
+
+void plat_frame_ready(void) {
+    test_shot();
+    if (!video_on) { video_init(); plat_log("ndsrc: video on\n"); }
+    if (!(frames % 300)) {   /* speed report: DS frames per real second over the last 300 */
+        static uint64_t last_t;
+        uint64_t now = sceKernelGetSystemTimeWide();
+        extern uint64_t snd_mix_us;
+        if (last_t) plat_log("ndsrc: frame %u: %.1f DS fps, %u drawn; ms: total %u 3d %u 2d %u blit %u audio %u\n",
+                             (unsigned)frames, 300.0f * 1e6f / (float)(now - last_t), (unsigned)drawn_since,
+                             (unsigned)((now - last_t) / 1000), (unsigned)(us_3d / 1000), (unsigned)(us_2d / 1000),
+                             (unsigned)(us_blit / 1000), (unsigned)(snd_mix_us / 1000));
+        last_t = now; drawn_since = 0; us_3d = us_2d = us_blit = 0; snd_mix_us = 0;
+    }
+    uint32_t keys = plat_keys();
+    int combo = (keys & 0x304) == 0x304;   /* L + R + Select */
+    if (combo && !combo_held) layout = (layout + 1) % 3;
+    combo_held = combo;
+    static int skipped;
+    if (behind() && skipped < frameskip) { skipped++; return; }
+    skipped = 0;
+    drawn_since++;
+
+    uint64_t r0 = sceKernelGetSystemTimeWide();
+    gpu3d_render();
+    uint64_t r1 = sceKernelGetSystemTimeWide();
+    gpu2d_render();
+    uint64_t r2 = sceKernelGetSystemTimeWide();
+    us_3d += r1 - r0; us_2d += r2 - r1;
+    /* the DS screens are BGR555, which is the GU's 5551 texture format as is */
+    sceKernelDcacheWritebackRange(gpu_screens, sizeof gpu_screens);
+
+    sceGuStart(GU_DIRECT, gu_list);
+    sceGuClearColor(0xFF000000);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuTexMode(GU_PSM_5551, 0, 0, 0);
+    sceGuTexImage(0, 256, 512, 256, gpu_screens);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    switch (layout) {
+    case 0:   /* side by side */
+        quad(0, 0, 256, 192, 0, 46, 240, 180);
+        quad(0, 192, 256, 192, 240, 46, 240, 180);
+        break;
+    case 1:   /* top large (4:3 at full height), bottom small */
+        quad(0, 0, 256, 192, 0, 0, 362, 272);
+        quad(0, 192, 256, 192, 362, 183, 118, 89);
+        break;
+    default:  /* bottom large, top small */
+        quad(0, 192, 256, 192, 0, 0, 362, 272);
+        quad(0, 0, 256, 192, 362, 0, 118, 89);
+        break;
+    }
+    sceGuFinish();
+    sceGuSync(0, 0);
+    sceGuSwapBuffers();
+    us_blit += sceKernelGetSystemTimeWide() - r2;
+}
+
+/* DS frames are 1/59.83 s. Wait only when ahead of real time; when behind, the frame
+ * is not drawn (at most 3 in a row are skipped) so the game keeps its speed if it can. */
+#define DS_FRAME_US 16715u
+static uint64_t t_start;
+static int behind() {
+    uint64_t now = sceKernelGetSystemTimeWide();
+    if (!t_start) t_start = now;
+    return now > t_start + (frames + 1) * DS_FRAME_US;
+}
 
 void plat_wait_vblank(void) {
-    sceDisplayWaitVblankStart();
+    uint64_t now = sceKernelGetSystemTimeWide();
+    if (!t_start) t_start = now;
     frames++;
+    uint64_t due = t_start + frames * DS_FRAME_US;
+    if (now < due) sceKernelDelayThread((SceUInt)(due - now));
+    else if (now > due + 500000) t_start = now - frames * DS_FRAME_US;   /* far behind: resync */
 }
 
 uint64_t plat_frame_count(void) { return frames; }
@@ -69,7 +214,10 @@ PlatCo *plat_co_create(void (*fn)(void *), void *arg, uint32_t stack_bytes) {
     co->arg = arg;
     co->sema = sceKernelCreateSema("ndsco", 0, 0, 1, NULL);
     co->thread = sceKernelCreateThread("ndsco", co_entry, 0x20, stack_bytes, PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU, NULL);
-    if (co->thread < 0 || co->sema < 0) return NULL;
+    if (co->thread < 0 || co->sema < 0) {
+        plat_log("ndsrc: thread %08x sema %08x (stack %u, free %u)\n", (unsigned)co->thread, (unsigned)co->sema, (unsigned)stack_bytes, (unsigned)sceKernelMaxFreeMemSize());
+        return NULL;
+    }
     sceKernelStartThread(co->thread, sizeof co, &co);
     return co;
 }
@@ -85,9 +233,19 @@ void plat_debug_where(const char *tag) { plat_log("%s\n", tag); }
 
 /* PSP pad -> DS buttons, Nintendo layout: Circle=A, Cross=B, Triangle=X, Square=Y. */
 #include <pspctrl.h>
+#include "../core/presses.h"
 uint32_t plat_keys(void) {
     static int init;
-    if (!init) { sceCtrlSetSamplingCycle(0); sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG); init = 1; }
+    if (!init) {
+        sceCtrlSetSamplingCycle(0); sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG); init = 1;
+        FILE *f = fopen("press.txt", "rb");   /* optional scripted input, for testing */
+        if (f) {
+            static char spec[4096];
+            spec[fread(spec, 1, sizeof spec - 1, f)] = 0;
+            fclose(f);
+            presses_parse(spec);
+        }
+    }
     SceCtrlData pad;
     sceCtrlPeekBufferPositive(&pad, 1);
     uint32_t b = pad.Buttons, k = 0;
@@ -103,6 +261,6 @@ uint32_t plat_keys(void) {
     if (b & PSP_CTRL_LTRIGGER) k |= 0x200;
     if (b & PSP_CTRL_TRIANGLE) k |= 0x400;
     if (b & PSP_CTRL_SQUARE) k |= 0x800;
-    return k;
+    return k | presses_at(frames);
 }
 int plat_prof_range(unsigned long *from, unsigned long *to) { (void)from; (void)to; return 0; }

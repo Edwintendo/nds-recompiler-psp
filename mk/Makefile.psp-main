@@ -1,0 +1,30 @@
+# EBOOT part of the PSP build; run by Makefile.psp (needs NDSRC, OUT, IMPORTS).
+P := $(OUT)/psp
+GEN_C := $(filter-out $(wildcard $(OUT)/gen/nds_o[0-9]*.c),$(wildcard $(OUT)/gen/*.c))
+RT_C := runtime/nds_rt.c runtime/nds_mem.c hle/core/io.c hle/core/irq.c hle/core/bios.c hle/core/boot.c hle/core/rom.c hle/core/thread.c hle/core/card.c hle/core/cart.c hle/core/dma.c hle/core/generic.c hle/core/pxi.c hle/core/vram.c hle/core/gpu2d.c hle/core/gx.c hle/core/gpu3d.c hle/core/timer.c hle/core/snd.c hle/core/presses.c \
+        hle/psp/plat_psp.c hle/psp/main_psp.c hle/psp/ovl_psp.c hle/psp/audio_psp.c
+
+TARGET = $(P)/ndsrc
+OBJS = $(patsubst $(OUT)/gen/%.c,$(P)/obj/%.o,$(GEN_C)) $(patsubst %.c,$(P)/obj/rt/%.o,$(RT_C))
+
+INCDIR = $(NDSRC)/runtime $(NDSRC)/hle/core
+CFLAGS = -O2 -G0 -std=gnu11 -fwrapv -fno-strict-aliasing -w -DNDS_DYN_OVERLAYS
+LIBS = -lpsppower -lpspgu -lpspdebug -lpspdisplay -lpspge -lpspctrl -lpspaudio -lm
+# keep everything the overlay objects import, even what the EBOOT itself does not use
+LDFLAGS = $(addprefix -Wl$(comma)-u$(comma),$(shell cat $(IMPORTS)))
+comma := ,
+
+EXTRA_TARGETS = $(P)/EBOOT.PBP
+PSP_EBOOT = $(P)/EBOOT.PBP
+PSP_EBOOT_SFO = $(P)/PARAM.SFO
+PSP_EBOOT_TITLE = NDSRC
+
+PSPSDK = $(shell psp-config --pspsdk-path)
+include $(PSPSDK)/lib/build.mak
+
+$(P)/obj/%.o: $(OUT)/gen/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Os $(addprefix -I,$(INCDIR)) -I$(PSPSDK)/include -c -o $@ $<
+$(P)/obj/rt/%.o: $(NDSRC)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(addprefix -I,$(INCDIR)) -I$(PSPSDK)/include -c -o $@ $<

@@ -146,7 +146,7 @@ static int clip_plane(GxVertex *in, int n, GxVertex *out, int axis, float sign) 
 
 static void emit_poly(GxVertex *v, int n) {
     GxFrame *f = &gx_frames[building];
-    if (f->count >= GX_MAX_POLYS) return;
+    if (f->count >= GX_MAX_POLYS || f->nvert > GX_MAX_VERTS - 10) return;
     GxVertex a[10], b[10];
     memcpy(a, v, sizeof(GxVertex) * n);
     for (int axis = 0; axis < 3 && n; axis++) {
@@ -164,8 +164,10 @@ static void emit_poly(GxVertex *v, int n) {
     if (front && !(poly_attr & 0x80)) return;
     if (!front && !(poly_attr & 0x40)) return;
     GxPoly *p = &f->poly[f->count++];
-    memcpy(p->v, a, sizeof(GxVertex) * n);
-    p->n = n;
+    p->first = (uint16_t)f->nvert;
+    memcpy(&f->vert[f->nvert], a, sizeof(GxVertex) * n);
+    f->nvert += n;
+    p->n = (uint16_t)n;
     p->attr = poly_attr;
     p->tex = tex_param;
     p->pltt = pltt_base;
@@ -389,6 +391,7 @@ void gx_vblank(void) {
     gx_shown = building;
     building ^= 1;
     gx_frames[building].count = 0;
+    gx_frames[building].nvert = 0;
     gx_frames[building].viewport = gx_frames[gx_shown].viewport;
 }
 

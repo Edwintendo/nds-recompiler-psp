@@ -24,6 +24,9 @@ static NdsFn search(const NdsFnEntry *t, unsigned n, uint32_t guest) {
 
 /* Overlay code: find the overlay currently in RAM over `guest` (several overlays share
  * address ranges). Not cached: RAM can change whenever another overlay is loaded. */
+#ifdef NDS_DYN_OVERLAYS
+int nds_ovl_get(unsigned index, const NdsFnEntry **table, unsigned *n);
+#endif
 static NdsFn overlay_lookup(uint32_t guest) {
     uint32_t a = guest & ~1u;
     for (unsigned i = 0; i < nds_overlays_n; i++) {
@@ -31,7 +34,12 @@ static NdsFn overlay_lookup(uint32_t guest) {
         if (a - o->base >= o->size) continue;
         const uint8_t *p = nds_mem_ptr(o->base, NDS_OVL_SIG_BYTES);
         if (!p || nds_ovl_hash(p) != o->hash) continue;
-        NdsFn fn = search(o->table, *o->table_n, guest);
+        const NdsFnEntry *t = o->table;
+        unsigned n = t ? *o->table_n : 0;
+#ifdef NDS_DYN_OVERLAYS
+        if (!t && nds_ovl_get(i, &t, &n)) continue;   /* code loaded on demand */
+#endif
+        NdsFn fn = search(t, n, guest);
         if (fn) return fn;
     }
     return NULL;

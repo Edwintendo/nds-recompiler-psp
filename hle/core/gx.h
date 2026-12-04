@@ -10,8 +10,8 @@ typedef struct {
 } GxVertex;
 
 typedef struct {
-    GxVertex v[10];           /* after clipping: up to 4 + 6 planes */
-    int n;
+    uint16_t first;           /* index of the first vertex in the frame's pool */
+    uint16_t n;               /* vertices after clipping: up to 4 + 6 planes */
     uint32_t attr;            /* POLYGON_ATTR */
     uint32_t tex;             /* TEXIMAGE_PARAM */
     uint32_t pltt;            /* PLTT_BASE */
@@ -19,10 +19,12 @@ typedef struct {
 } GxPoly;
 
 #define GX_MAX_POLYS 2048
+#define GX_MAX_VERTS 8192        /* clipped vertices per frame (the DS keeps 6144) */
 
 typedef struct {
     GxPoly poly[GX_MAX_POLYS];
-    int count;
+    GxVertex vert[GX_MAX_VERTS];
+    int count, nvert;
     uint32_t viewport;        /* x1 | y1<<8 | x2<<16 | y2<<24 */
     uint32_t swap_flags;      /* SWAP_BUFFERS parameter */
 } GxFrame;

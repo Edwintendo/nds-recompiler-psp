@@ -9,7 +9,8 @@
  * Not yet: windows, mosaic, large bitmap (mode 6), main-memory display, 3D on BG0
  * (comes from the 3D renderer, transparent until then), mid-frame register changes.
  *
- * The result goes to gpu_top / gpu_bottom as 0x00RRGGBB, picked by POWCNT1 bit 15.
+ * The result goes to gpu_top / gpu_bottom as BGR555 with bit 15 set (the PSP's 5551
+ * texture format), picked by POWCNT1 bit 15.
  */
 #include "hle.h"
 #include "vram.h"
@@ -18,7 +19,7 @@
 #include "../../runtime/nds_io.h"
 #include <string.h>
 
-uint32_t gpu_top[256 * 192], gpu_bottom[256 * 192];
+uint16_t gpu_screens[2][256 * 192] __attribute__((aligned(64)));
 
 #define LAYER_BG(n)  (n)
 #define LAYER_OBJ    4
@@ -35,14 +36,10 @@ static const Engine eng[2] = {
     { 0x1000, 0x06200000u, 0x06600000u, 0x400, 0x400, 0 },
 };
 
-static inline uint16_t pal16(uint32_t off) {
-    uint8_t *p = nds_mem_ptr(0x05000000u + off, 2);
-    return p ? *(uint16_t *)p : 0;
-}
-static inline uint16_t oam16(uint32_t off) {
-    uint8_t *p = nds_mem_ptr(0x07000000u + off, 2);
-    return p ? *(uint16_t *)p : 0;
-}
+/* palette RAM and OAM, looked up once per frame */
+static const uint8_t *pal_ram, *oam_ram;
+static inline uint16_t pal16(uint32_t off) { return *(const uint16_t *)(pal_ram + (off & 0x7FE)); }
+static inline uint16_t oam16(uint32_t off) { return *(const uint16_t *)(oam_ram + (off & 0x7FE)); }
 static inline uint16_t ext16(uint8_t *slot, uint32_t idx) {
     return slot ? *(uint16_t *)(slot + idx * 2) : 0;
 }
@@ -66,20 +63,27 @@ static void text_bg(const Engine *e, int bg, int line, Line *out) {
     int slot = bg < 2 && (cnt & 0x2000) ? bg + 2 : bg;
     uint8_t *xp = extpal ? (e->is_a ? vram_abg_extpal[slot] : vram_bbg_extpal[slot]) : NULL;
     uint32_t y = (line + vofs) & (h - 1);
-    for (int px = 0; px < 256; px++) {
+    const uint16_t *pal = (const uint16_t *)(pal_ram + e->pal);
+    /* one map entry and one tile row per 8 pixels */
+    for (int px = -(int)(hofs & 7); px < 256; px += 8) {
         uint32_t x = (px + hofs) & (w - 1);
         uint32_t block = (x >> 8) + (y >> 8) * (w >> 8);
         uint32_t ent = vram_r16(scr + block * 0x800u + (((y & 255) >> 3) * 32 + ((x & 255) >> 3)) * 2);
-        uint32_t tx = x & 7, ty = y & 7;
-        if (ent & 0x400) tx = 7 - tx;
-        if (ent & 0x800) ty = 7 - ty;
-        uint32_t tile = ent & 0x3FF, pal = ent >> 12, idx;
-        if (bpp8) idx = vram_r8(chr + tile * 64 + ty * 8 + tx);
-        else idx = (vram_r8(chr + tile * 32 + ty * 4 + tx / 2) >> ((tx & 1) * 4)) & 15;
-        if (!idx) continue;
-        uint16_t col = bpp8 ? (extpal ? ext16(xp, pal * 256 + idx) : pal16(e->pal + idx * 2))
-                            : pal16(e->pal + (pal * 16 + idx) * 2);
-        out->c[px] = col | 0x8000;
+        uint32_t ty = (ent & 0x800) ? 7 - (y & 7) : (y & 7);
+        uint32_t tile = ent & 0x3FF, palno = ent >> 12;
+        int flip = (ent & 0x400) != 0;
+        const uint8_t *row = vram_ptr(bpp8 ? chr + tile * 64 + ty * 8 : chr + tile * 32 + ty * 4);
+        if (!row) continue;
+        for (int k = 0; k < 8; k++) {
+            int dx = px + k;
+            if ((unsigned)dx >= 256) continue;
+            uint32_t tx = flip ? 7 - k : k, idx;
+            if (bpp8) idx = row[tx];
+            else idx = (row[tx >> 1] >> ((tx & 1) * 4)) & 15;
+            if (!idx) continue;
+            uint16_t col = bpp8 ? (extpal ? ext16(xp, palno * 256 + idx) : pal[idx]) : pal[palno * 16 + idx];
+            out->c[dx] = col | 0x8000;
+        }
     }
 }
 
@@ -151,12 +155,18 @@ static void affine_bg(const Engine *e, int bg, int line, Line *out, int extended
 static const uint8_t obj_w[3][4] = { { 8, 16, 32, 64 }, { 16, 32, 32, 64 }, { 8, 8, 16, 32 } };
 static const uint8_t obj_h[3][4] = { { 8, 16, 32, 64 }, { 8, 8, 16, 32 }, { 16, 32, 32, 64 } };
 
-static void sprites(const Engine *e, int line, Line *out) {
-    uint32_t dispcnt = NDS_IO32(e->io);
-    int map1d = (dispcnt >> 4) & 1;
-    uint32_t bound = 32u << ((dispcnt >> 20) & 3);
-    int extpal = (dispcnt >> 31) & 1;
-    uint8_t *xp = e->is_a ? vram_aobj_extpal : vram_bobj_extpal;
+/* Sprites decoded once per frame; each line only walks the ones it crosses. */
+typedef struct {
+    int16_t sx, sy;
+    uint8_t w, h, bw, bh, prio, pal, mode, bpp8, affine, hflip, vflip;
+    uint16_t tile;
+    int16_t pa, pb, pc, pd;
+} ObjInfo;
+static ObjInfo objs[128];
+static int nobjs, objs_semi;
+
+static void sprites_prepare(const Engine *e) {
+    nobjs = 0; objs_semi = 0;
     for (int i = 127; i >= 0; i--) {   /* lower index drawn last = wins */
         uint32_t a0 = oam16(e->oam + i * 8), a1 = oam16(e->oam + i * 8 + 2), a2 = oam16(e->oam + i * 8 + 4);
         int affine = (a0 >> 8) & 1;
@@ -165,22 +175,39 @@ static void sprites(const Engine *e, int line, Line *out) {
         if (mode == 2) continue;                            /* OBJ window: not yet */
         int shape = a0 >> 14, sz = a1 >> 14;
         if (shape == 3) continue;
-        int w = obj_w[shape][sz], h = obj_h[shape][sz];
-        int bw = w, bh = h;
-        if (affine && (a0 & 0x200)) { bw *= 2; bh *= 2; }   /* double size */
-        int sy = a0 & 0xFF, sx = a1 & 0x1FF;
-        if (sx >= 256) sx -= 512;
-        int ly = (line - sy) & 0xFF;
-        if (ly >= bh) continue;
-        int prio = (a2 >> 10) & 3, pal = a2 >> 12;
-        uint32_t tile = a2 & 0x3FF;
-        int bpp8 = (a0 >> 13) & 1;
-        int16_t pa = 256, pb = 0, pc = 0, pd = 256;
+        ObjInfo *o = &objs[nobjs++];
+        o->w = obj_w[shape][sz]; o->h = obj_h[shape][sz];
+        o->bw = o->w; o->bh = o->h;
+        if (affine && (a0 & 0x200)) { o->bw *= 2; o->bh *= 2; }   /* double size */
+        o->sy = a0 & 0xFF; o->sx = a1 & 0x1FF;
+        if (o->sx >= 256) o->sx -= 512;
+        o->prio = (a2 >> 10) & 3; o->pal = a2 >> 12; o->tile = a2 & 0x3FF;
+        o->mode = mode; o->bpp8 = (a0 >> 13) & 1; o->affine = affine;
+        o->hflip = (a1 >> 12) & 1; o->vflip = (a1 >> 13) & 1;
+        o->pa = 256; o->pb = 0; o->pc = 0; o->pd = 256;
         if (affine) {
             uint32_t g = ((a1 >> 9) & 31) * 32 + e->oam;
-            pa = (int16_t)oam16(g + 6); pb = (int16_t)oam16(g + 14);
-            pc = (int16_t)oam16(g + 22); pd = (int16_t)oam16(g + 30);
+            o->pa = (int16_t)oam16(g + 6); o->pb = (int16_t)oam16(g + 14);
+            o->pc = (int16_t)oam16(g + 22); o->pd = (int16_t)oam16(g + 30);
         }
+        if (mode == 1) objs_semi = 1;
+    }
+}
+
+static void sprites(const Engine *e, int line, Line *out) {
+    uint32_t dispcnt = NDS_IO32(e->io);
+    int map1d = (dispcnt >> 4) & 1;
+    uint32_t bound = 32u << ((dispcnt >> 20) & 3);
+    int extpal = (dispcnt >> 31) & 1;
+    uint8_t *xp = e->is_a ? vram_aobj_extpal : vram_bobj_extpal;
+    for (int k = 0; k < nobjs; k++) {
+        const ObjInfo *o = &objs[k];
+        int ly = (line - o->sy) & 0xFF;
+        if (ly >= o->bh) continue;
+        int w = o->w, h = o->h, bw = o->bw, bh = o->bh, sx = o->sx, prio = o->prio, pal = o->pal;
+        int mode = o->mode, bpp8 = o->bpp8, affine = o->affine;
+        uint32_t tile = o->tile;
+        int pa = o->pa, pb = o->pb, pc = o->pc, pd = o->pd;
         for (int lx = 0; lx < bw; lx++) {
             int px = sx + lx;
             if (px < 0 || px >= 256) continue;
@@ -191,8 +218,8 @@ static void sprites(const Engine *e, int line, Line *out) {
                 ty = ((pc * cx + pd * cy) >> 8) + h / 2;
                 if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
             } else {
-                tx = (a1 & 0x1000) ? w - 1 - lx : lx;
-                ty = (a1 & 0x2000) ? h - 1 - ly : ly;
+                tx = o->hflip ? w - 1 - lx : lx;
+                ty = o->vflip ? h - 1 - ly : ly;
             }
             uint16_t col;
             if (mode == 3) {   /* bitmap sprite (1D layout) */
@@ -225,10 +252,6 @@ static void sprites(const Engine *e, int line, Line *out) {
     }
 }
 
-static inline uint32_t rgb(uint16_t c) {
-    uint32_t r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
-    return ((r << 3 | r >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (b << 3 | b >> 2);
-}
 
 static uint16_t blend(uint16_t a, uint16_t b, int ea, int eb) {
     int r = ((a & 31) * ea + (b & 31) * eb) >> 4;
@@ -247,7 +270,7 @@ static uint16_t bright(uint16_t c, int up, int f) {
     return (uint16_t)(r | g << 5 | b << 10);
 }
 
-static void render_engine(const Engine *e, uint32_t *dst) {
+static void render_engine(const Engine *e, uint16_t *dst) {
     uint32_t dispcnt = NDS_IO32(e->io);
     int dmode = (dispcnt >> 16) & 3;
     if (!e->is_a && dmode > 1) dmode = 1;
@@ -256,15 +279,15 @@ static void render_engine(const Engine *e, uint32_t *dst) {
     if (mb_f > 16) mb_f = 16;
 
     if (dmode == 0 || (dispcnt & 0x80)) {   /* display off / forced blank: white */
-        for (int i = 0; i < 256 * 192; i++) dst[i] = 0xFFFFFF;
+        for (int i = 0; i < 256 * 192; i++) dst[i] = 0xFFFF;
         return;
     }
     if (dmode == 2) {                        /* VRAM display: an LCDC bank as a bitmap */
         uint8_t *b = vram_lcdc_bank((dispcnt >> 18) & 3);
-        for (int i = 0; i < 256 * 192; i++) dst[i] = rgb(((uint16_t *)b)[i]);
+        for (int i = 0; i < 256 * 192; i++) dst[i] = ((uint16_t *)b)[i] | 0x8000;
         return;
     }
-    if (dmode == 3) { memset(dst, 0, 256 * 192 * 4); return; }   /* main memory display: not yet */
+    if (dmode == 3) { for (int i = 0; i < 256 * 192; i++) dst[i] = 0x8000; return; }   /* main memory display: not yet */
 
     int bgmode = dispcnt & 7;
     uint16_t bldcnt = NDS_IO16(e->io + 0x50), bldalpha = NDS_IO16(e->io + 0x52);
@@ -274,6 +297,10 @@ static void render_engine(const Engine *e, uint32_t *dst) {
     if (evb > 16) evb = 16;
     if (evy > 16) evy = 16;
     uint16_t backdrop = pal16(e->pal) & 0x7FFF;
+    if (dispcnt & 0x1000) sprites_prepare(e); else nobjs = objs_semi = 0;
+    int has3d = e->is_a && (dispcnt & 8);
+    /* only the top layer matters unless something blends */
+    int need_two = bld_mode == 1 || objs_semi || has3d;
 
     for (int line = 0; line < 192; line++) {
         static Line bgl[4], obj;
@@ -305,25 +332,39 @@ static void render_engine(const Engine *e, uint32_t *dst) {
         memset(&obj, 0, sizeof obj);
         if (dispcnt & 0x1000) sprites(e, line, &obj);
 
-        uint32_t *row = dst + line * 256;
+        /* layers front to back: OBJ of priority p, then the BGs of priority p */
+        uint8_t order[8];
+        int no = 0;
+        for (int p = 0; p < 4; p++) {
+            if (nobjs) order[no++] = (uint8_t)(LAYER_OBJ + p * 8);
+            for (int bg = 0; bg < 4; bg++)
+                if (on[bg] && (NDS_IO16(e->io + 0x08 + bg * 2) & 3) == p) order[no++] = (uint8_t)bg;
+        }
+        uint16_t *row = dst + line * 256;
         for (int px = 0; px < 256; px++) {
-            /* the two topmost layers at this pixel */
             uint16_t c1 = backdrop, c2 = backdrop;
             int l1 = LAYER_BD, l2 = LAYER_BD, semi = 0;
-            for (int p = 0; p < 4 && l2 == LAYER_BD; p++) {
-                if ((obj.c[px] & 0x8000) && obj.prio[px] == p) {
-                    if (l1 == LAYER_BD) { c1 = obj.c[px] & 0x7FFF; l1 = LAYER_OBJ; semi = obj.semi[px]; }
-                    else { c2 = obj.c[px] & 0x7FFF; l2 = LAYER_OBJ; }
+            for (int k = 0; k < no; k++) {
+                int L = order[k], lay;
+                uint16_t c;
+                if ((L & 7) == LAYER_OBJ) {
+                    c = obj.c[px];
+                    if (!(c & 0x8000) || obj.prio[px] != (L >> 3)) continue;
+                    lay = LAYER_OBJ;
+                } else {
+                    c = bgl[L].c[px];
+                    if (!(c & 0x8000)) continue;
+                    lay = L;
                 }
-                for (int bg = 0; bg < 4 && l2 == LAYER_BD; bg++) {
-                    if (!on[bg] || (NDS_IO16(e->io + 0x08 + bg * 2) & 3) != p || !(bgl[bg].c[px] & 0x8000)) continue;
-                    if (l1 == LAYER_BD) { c1 = bgl[bg].c[px] & 0x7FFF; l1 = bg; }
-                    else { c2 = bgl[bg].c[px] & 0x7FFF; l2 = bg; }
-                }
+                if (l1 == LAYER_BD) {
+                    c1 = c & 0x7FFF; l1 = lay;
+                    if (lay == LAYER_OBJ) semi = obj.semi[px];
+                    if (!need_two) break;
+                } else { c2 = c & 0x7FFF; l2 = lay; break; }
             }
             uint16_t out = c1;
             int first = (bldcnt >> l1) & 1, second = (bldcnt >> (8 + l2)) & 1;
-            int is3d = l1 == 0 && e->is_a && (dispcnt & 8);
+            int is3d = l1 == 0 && has3d;
             if (is3d) {
                 /* a 3D pixel over a second target blends by its own alpha, whatever BLDCNT says */
                 if (second && a3d[px] < 31) { int a = (a3d[px] + 1) / 2; out = blend(c1, c2, a, 16 - a); }
@@ -336,16 +377,16 @@ static void render_engine(const Engine *e, uint32_t *dst) {
             else if (first && bld_mode == 3) out = bright(c1, 0, evy);
             if (mb_mode == 1) out = bright(out, 1, mb_f);
             else if (mb_mode == 2) out = bright(out, 0, mb_f);
-            row[px] = rgb(out);
+            row[px] = out | 0x8000;
         }
     }
 }
 
 void gpu2d_render(void) {
-    static uint32_t a[256 * 192], b[256 * 192];
-    render_engine(&eng[0], a);
-    render_engine(&eng[1], b);
+    pal_ram = nds_mem_ptr(0x05000000u, 0x800);
+    oam_ram = nds_mem_ptr(0x07000000u, 0x800);
+    if (!pal_ram || !oam_ram) return;
     int a_top = (NDS_IO16(0x304) >> 15) & 1;   /* POWCNT1 bit 15: engine A on the top screen */
-    memcpy(gpu_top, a_top ? a : b, sizeof a);
-    memcpy(gpu_bottom, a_top ? b : a, sizeof a);
+    render_engine(&eng[0], a_top ? gpu_top : gpu_bottom);
+    render_engine(&eng[1], a_top ? gpu_bottom : gpu_top);
 }

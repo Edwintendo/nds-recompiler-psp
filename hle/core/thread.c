@@ -21,7 +21,11 @@
 #include <stdio.h>
 
 #define MAX_CO   32
+#ifdef __psp__
+#define CO_STACK (256u * 1024u)   /* PSP-1000: 24 MB for everything */
+#else
 #define CO_STACK (512u * 1024u)
+#endif
 #define TOKEN(i) (0xC0DE0000u | ((uint32_t)(i) << 4))
 
 typedef struct {

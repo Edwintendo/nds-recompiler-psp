@@ -1,25 +1,50 @@
 # PSP build of a translated game (needs pspdev: psp-gcc / psp-config in PATH):
 #   python -m ndsrc rom GAME.nds -o build/game
-#   make -f mk/Makefile.psp OUT=build/game
-# then copy EBOOT.PBP and nds_image.bin from build/game into ms0:/PSP/GAME/NDSRC/
+#   make -f mk/Makefile.psp OUT=build/game -j$(nproc)
+# Output in build/game/psp/: EBOOT.PBP, syms.txt and ovl/oNNN.o (overlay code, loaded on
+# demand). Copy that folder to ms0:/PSP/GAME/NDSRC/ together with nds_image.bin and the
+# game's ROM as game.nds.
+#
+# Overlay code is not linked into the EBOOT: each overlay becomes a relocatable object
+# that the runtime loads while the overlay is in DS RAM (hle/psp/ovl_psp.c). The EBOOT
+# is linked after the overlays so it keeps every runtime symbol they use.
 NDSRC := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 OUT ?= build
+P := $(OUT)/psp
 
-GEN_C := $(wildcard $(OUT)/gen/*.c)
-RT_C := runtime/nds_rt.c runtime/nds_mem.c hle/core/io.c hle/core/irq.c hle/core/bios.c hle/core/boot.c hle/core/rom.c hle/core/thread.c hle/core/card.c hle/core/cart.c hle/core/dma.c hle/core/generic.c hle/core/pxi.c hle/core/vram.c hle/core/gpu2d.c hle/core/gx.c hle/core/gpu3d.c hle/core/timer.c \
-        hle/psp/plat_psp.c hle/psp/main_psp.c
+CC := psp-gcc
+PSPSDK := $(shell psp-config --pspsdk-path)
+CFLAGS_COMMON := -O2 -G0 -std=gnu11 -fwrapv -fno-strict-aliasing -w -DNDS_DYN_OVERLAYS \
+                 -I$(NDSRC)/runtime -I$(NDSRC)/hle/core -I$(PSPSDK)/include
+OVL_CFLAGS ?= -Os   # translated code: size matters more than speed on a 24 MB PSP-1000
 
-TARGET = $(OUT)/ndsrc
-OBJS = $(GEN_C:.c=.o) $(addprefix $(NDSRC)/,$(RT_C:.c=.o))
+OVL_IDS := $(patsubst $(OUT)/gen/nds_o%_dispatch.c,%,$(wildcard $(OUT)/gen/nds_o*_dispatch.c))
+OVL_OBJS := $(foreach i,$(OVL_IDS),$(P)/ovl/o$(i).o)
 
-INCDIR = $(NDSRC)/runtime $(NDSRC)/hle/core
-CFLAGS = -O2 -G0 -std=gnu11 -fwrapv -fno-strict-aliasing -w
-LIBS = -lpspdebug -lpspdisplay -lpspge -lpspctrl -lm
+all: $(P)/EBOOT.PBP $(P)/syms.txt
 
-EXTRA_TARGETS = $(OUT)/EBOOT.PBP
-PSP_EBOOT = $(OUT)/EBOOT.PBP
-PSP_EBOOT_SFO = $(OUT)/PARAM.SFO
-PSP_EBOOT_TITLE = NDSRC
+# ---- overlays: one relocatable object each ----
+$(P)/obj/nds_o%.o: $(OUT)/gen/nds_o%.c $(OUT)/gen/nds_funcs.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_COMMON) $(OVL_CFLAGS) -c -o $@ $<
 
-PSPSDK = $(shell psp-config --pspsdk-path)
-include $(PSPSDK)/lib/build.mak
+define OVL_RULE
+$(P)/ovl/o$(1).o: $(patsubst $(OUT)/gen/%.c,$(P)/obj/%.o,$(wildcard $(OUT)/gen/nds_o$(1)_*.c))
+	@mkdir -p $$(dir $$@)
+	psp-ld -r -o $$@ $$^
+endef
+$(foreach i,$(OVL_IDS),$(eval $(call OVL_RULE,$(i))))
+
+# symbols the overlays take from the EBOOT
+$(P)/ovl_imports.txt: $(OVL_OBJS)
+	psp-nm -u $^ | awk 'NF==2 && $$1=="U" {print $$2}' | grep -v '^fn_o[0-9]' | grep -v '^nds_dispatch_o' | sort -u > $@
+
+# ---- EBOOT ----
+$(P)/EBOOT.PBP: $(P)/ovl_imports.txt FORCE
+	$(MAKE) -f $(NDSRC)/mk/Makefile.psp-main NDSRC=$(NDSRC) OUT=$(OUT) IMPORTS=$(P)/ovl_imports.txt
+
+$(P)/syms.txt: $(P)/EBOOT.PBP
+	psp-nm $(P)/ndsrc.elf | awk 'NF==3 && $$2 ~ /^[TDBRWV]$$/ {print $$1, $$3}' > $@
+
+FORCE:
+.PHONY: all FORCE

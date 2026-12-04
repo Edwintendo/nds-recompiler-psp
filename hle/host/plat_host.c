@@ -1,3 +1,4 @@
+#include <string.h>
 /* PC platform layer: logging to stderr, instant frames, optional frame limit (NDSRC_MAX_FRAMES). */
 #include "../plat.h"
 #include <stdarg.h>
@@ -14,7 +15,9 @@ void plat_log(const char *fmt, ...) {
     fflush(stderr);
 }
 
+static void wav_close(void);
 void plat_exit(int code) {
+    wav_close();
     fflush(stdout);
     exit(code);
 }
@@ -41,16 +44,53 @@ void plat_frame_ready(void) {
     if (!f) return;
     fprintf(f, "P6\n256 384\n255\n");
     for (int s = 0; s < 2; s++) {
-        const uint32_t *src = s ? gpu_bottom : gpu_top;
+        const uint16_t *src = s ? gpu_bottom : gpu_top;
         for (int i = 0; i < 256 * 192; i++) {
-            uint8_t px[3] = { (uint8_t)(src[i] >> 16), (uint8_t)(src[i] >> 8), (uint8_t)src[i] };
+            uint32_t c = gpu_rgb888(src[i]);
+            uint8_t px[3] = { (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c };
             fwrite(px, 1, 3, f);
         }
     }
     fclose(f);
 }
 
+/* ---- audio: NDSRC_WAV=file.wav records the sound driver output, one frame's worth
+ * of samples per DS frame (44100 / 59.826 Hz). ---- */
+#include "../core/snd.h"
+void snd_lock(void) {}
+void snd_unlock(void) {}
+
+static FILE *wav;
+static uint32_t wav_frames;
+static double wav_acc;
+static void wav_header(void) {
+    uint32_t data = wav_frames * 4;
+    uint8_t h[44] = "RIFF....WAVEfmt \x10\0\0\0\1\0\2\0........\4\0\x10\0data....";
+    uint32_t v[] = { 36 + data, SND_OUT_RATE, SND_OUT_RATE * 4, data };
+    memcpy(h + 4, &v[0], 4); memcpy(h + 24, &v[1], 4); memcpy(h + 28, &v[2], 4); memcpy(h + 40, &v[3], 4);
+    fseek(wav, 0, SEEK_SET);
+    fwrite(h, 1, 44, wav);
+    fseek(wav, 0, SEEK_END);
+}
+static void wav_close(void) { if (wav) { wav_header(); fclose(wav); wav = NULL; } }
+static void audio_frame(void) {
+    static int init;
+    if (!init) {
+        init = 1;
+        const char *p = getenv("NDSRC_WAV");
+        if (p && (wav = fopen(p, "wb"))) wav_header();
+    }
+    wav_acc += SND_OUT_RATE / 59.8261;
+    int n = (int)wav_acc;
+    wav_acc -= n;
+    int16_t buf[2 * 1024];
+    if (n > 1024) n = 1024;
+    snd_mix(buf, n);
+    if (wav) { fwrite(buf, 4, n, wav); wav_frames += n; if (!(frames % 60)) { wav_header(); fflush(wav); } }
+}
+
 void plat_wait_vblank(void) {
+    audio_frame();
     static long max = -2;
     if (max == -2) {
         const char *e = getenv("NDSRC_MAX_FRAMES");
@@ -132,27 +172,10 @@ void plat_debug_where(const char *tag) {
     free(sym);
 }
 
-/* Scripted input: NDSRC_PRESS="frame:mask[:frames],..." (default 6 frames). Masks use
- * plat_keys bits: A=0x1 B=0x2 SELECT=0x4 START=0x8 RIGHT=0x10 LEFT=0x20 UP=0x40
- * DOWN=0x80 R=0x100 L=0x200 X=0x400 Y=0x800. */
+/* Scripted input: NDSRC_PRESS (format in hle/core/presses.c). */
+#include "../core/presses.h"
 uint32_t plat_keys(void) {
-    static int n = -1;
-    static struct { unsigned long at, mask, len; } ev[256];
-    if (n < 0) {
-        n = 0;
-        const char *e = getenv("NDSRC_PRESS");
-        while (e && *e && n < 256) {
-            unsigned long at = 0, mask = 0, len = 6;
-            int used = 0;
-            if (sscanf(e, "%lu:%li%n", &at, (long *)&mask, &used) < 2) break;
-            e += used;
-            if (*e == ':') { e++; len = strtoul(e, (char **)&e, 10); }
-            ev[n].at = at; ev[n].mask = mask; ev[n].len = len; n++;
-            if (*e == ',') e++;
-        }
-    }
-    uint32_t k = 0;
-    for (int i = 0; i < n; i++)
-        if (frames >= ev[i].at && frames < ev[i].at + ev[i].len) k |= (uint32_t)ev[i].mask;
-    return k;
+    static int init;
+    if (!init) { init = 1; presses_parse(getenv("NDSRC_PRESS")); }
+    return presses_at(frames);
 }

@@ -41,8 +41,9 @@ static void reply(uint32_t word) {
  * Sound driver (NitroSDK SND, ARM7 side): the ARM9 posts linked lists of 0x18-byte
  * commands { next, id, arg[4] }. Command 29 (SHARED_WORK) gives the address of
  * SNDSharedWork, whose first word counts the lists the ARM7 has finished; the ARM9
- * waits on it. No audio is produced yet: lists are accepted and counted.
+ * waits on it. Each command is handed to the driver HLE in snd.c.
  */
+#include "snd.h"
 #define SND_CMD_SHARED_WORK 29
 static uint32_t snd_shared;
 
@@ -55,6 +56,7 @@ static void snd_command_list(uint32_t list) {
             plat_log("snd cmd %08x id %u args %08x %08x %08x %08x\n", c, id, rt_r32(c + 8),
                      rt_r32(c + 12), rt_r32(c + 16), rt_r32(c + 20));
         if (id == SND_CMD_SHARED_WORK) snd_shared = rt_r32(c + 8);
+        snd_command(id, rt_r32(c + 8), rt_r32(c + 12), rt_r32(c + 16), rt_r32(c + 20));
     }
     if (snd_shared) rt_w32(snd_shared, rt_r32(snd_shared) + 1);   /* finishCommandTag */
 }
