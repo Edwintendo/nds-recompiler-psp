@@ -144,7 +144,7 @@ do not distribute the generated `gen/` folder, `nds_image.bin`, overlay objects,
 or anything else made from a ROM.
 
 The game-specific symbol files used for NSMB come from the
-[NSMB decompilation project](https://github.com/MammaMiaTeam/NSMB-Decomp) and are not
+[NSMB decompilation project](https://github.com/NSMB-Decomp/nsmb) and are not
 part of this repository. PSP builds use the [pspdev](https://github.com/pspdev) toolchain.
 
 This project was developed with AI assistance (Claude) and tested in PPSSPP.
