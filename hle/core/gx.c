@@ -67,6 +67,17 @@ static void mul(Mtx out, Mtx a, Mtx b) {   /* out = a * b */
     memcpy(out, r, sizeof r);
 }
 
+/* out = a * b for affine matrices (last column 0,0,0,1): the position/vector stacks */
+static void mul_affine(Mtx out, Mtx a, Mtx b) {
+    Mtx r;
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 3; j++)
+            r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j] + (i == 3 ? b[3][j] : 0);
+        r[i][3] = i == 3 ? 1.0f : 0.0f;
+    }
+    memcpy(out, r, sizeof r);
+}
+
 static float fx12(uint32_t v) { return (int32_t)v / 4096.0f; }
 
 static void update_clip(void) {
@@ -77,8 +88,8 @@ static void update_clip(void) {
 static void apply(Mtx m, int is_vec_too) {
     switch (mtx_mode) {
     case 0: mul(proj, m, proj); break;
-    case 1: mul(pos, m, pos); break;
-    case 2: mul(pos, m, pos); if (is_vec_too) mul(vec, m, vec); break;
+    case 1: mul_affine(pos, m, pos); break;
+    case 2: mul_affine(pos, m, pos); if (is_vec_too) mul_affine(vec, m, vec); break;
     case 3: mul(tex, m, tex); break;
     }
     clip_dirty = 1;
@@ -102,22 +113,36 @@ static void read_mtx(Mtx m, int rows, int cols, const uint32_t *p) {
 
 static float c5(uint32_t c, int sh) { return (float)((c >> sh) & 31); }
 
+/* light colour x material, per light and component: rebuilt when either changes */
+static float lit_dif[4][3], lit_spe[4][3], lit_amb[4][3];
+static int lit_dirty = 1;
+
+static void lit_update(void) {
+    for (int l = 0; l < 4; l++)
+        for (int c = 0; c < 3; c++) {
+            float k = light_col[l][c] * (1.0f / 31.0f);
+            lit_dif[l][c] = k * dif[c]; lit_spe[l][c] = k * spe[c]; lit_amb[l][c] = k * amb[c];
+        }
+    lit_dirty = 0;
+}
+
 static void do_light(float nx, float ny, float nz) {
-    float n[3];
-    for (int i = 0; i < 3; i++) n[i] = nx * vec[0][i] + ny * vec[1][i] + nz * vec[2][i];
+    if (lit_dirty) lit_update();
+    float n0 = nx * vec[0][0] + ny * vec[1][0] + nz * vec[2][0];
+    float n1 = nx * vec[0][1] + ny * vec[1][1] + nz * vec[2][1];
+    float n2 = nx * vec[0][2] + ny * vec[1][2] + nz * vec[2][2];
     float r = emi[0], g = emi[1], b = emi[2];
     for (int l = 0; l < 4; l++) {
         if (!(poly_attr & (1u << l))) continue;
-        float d = -(light_vec[l][0] * n[0] + light_vec[l][1] * n[1] + light_vec[l][2] * n[2]);
+        float d = -(light_vec[l][0] * n0 + light_vec[l][1] * n1 + light_vec[l][2] * n2);
         if (d < 0) d = 0;
         /* half vector between the light and the line of sight (0,0,-1), normalised when set */
-        float sdot = -(light_half[l][0] * n[0] + light_half[l][1] * n[1] + light_half[l][2] * n[2]);
+        float sdot = -(light_half[l][0] * n0 + light_half[l][1] * n1 + light_half[l][2] * n2);
         if (sdot < 0) sdot = 0;
         float sp = sdot * sdot;
-        for (int c = 0; c < 3; c++) {
-            float add = light_col[l][c] * (1.0f / 31.0f) * (dif[c] * d + spe[c] * sp + amb[c]);
-            if (c == 0) r += add; else if (c == 1) g += add; else b += add;
-        }
+        r += lit_dif[l][0] * d + lit_spe[l][0] * sp + lit_amb[l][0];
+        g += lit_dif[l][1] * d + lit_spe[l][1] * sp + lit_amb[l][1];
+        b += lit_dif[l][2] * d + lit_spe[l][2] * sp + lit_amb[l][2];
     }
     vcol[0] = r > 31 ? 31 : r;
     vcol[1] = g > 31 ? 31 : g;
@@ -221,8 +246,18 @@ static void vertex(int16_t x, int16_t y, int16_t z) {
     }
 }
 
+#ifdef GX_HIST   /* debug build: command histogram at exit */
+#include <stdio.h>
+unsigned long gx_hist[256];
+__attribute__((destructor)) static void gx_hist_dump(void) {
+    for (int i = 0; i < 256; i++) if (gx_hist[i] > 100000) fprintf(stderr, "gx %02x %lu\n", i, gx_hist[i]);
+}
+#endif
 static void execute(uint32_t cmd, const uint32_t *p) {
     Mtx m;
+#ifdef GX_HIST
+    gx_hist[cmd]++;
+#endif
     switch (cmd) {
     case 0x10: mtx_mode = p[0] & 3; break;
     case 0x11:
@@ -259,8 +294,22 @@ static void execute(uint32_t cmd, const uint32_t *p) {
     case 0x18: read_mtx(m, 4, 4, p); apply(m, 1); break;
     case 0x19: read_mtx(m, 4, 3, p); apply(m, 1); break;
     case 0x1A: read_mtx(m, 3, 3, p); apply(m, 1); break;
-    case 0x1B: ident(m); m[0][0] = fx12(p[0]); m[1][1] = fx12(p[1]); m[2][2] = fx12(p[2]); apply(m, 0); break;
-    case 0x1C: ident(m); m[3][0] = fx12(p[0]); m[3][1] = fx12(p[1]); m[3][2] = fx12(p[2]); apply(m, 1); break;
+    case 0x1B:
+        if (mtx_mode == 1 || mtx_mode == 2) {   /* scale: S * pos scales its first three rows */
+            float sc[3] = { fx12(p[0]), fx12(p[1]), fx12(p[2]) };
+            for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) pos[i][j] *= sc[i];
+            clip_dirty = 1;
+        } else { ident(m); m[0][0] = fx12(p[0]); m[1][1] = fx12(p[1]); m[2][2] = fx12(p[2]); apply(m, 0); }
+        break;
+    case 0x1C:
+        if (mtx_mode == 1 || mtx_mode == 2) {   /* translate: row 3 += t * rows 0-2 (the vector matrix
+                                                     only uses its 3x3 part, which does not change) */
+            float t[3] = { fx12(p[0]), fx12(p[1]), fx12(p[2]) };
+            for (int j = 0; j < 4; j++) pos[3][j] += t[0] * pos[0][j] + t[1] * pos[1][j] + t[2] * pos[2][j];
+            if (mtx_mode == 2) for (int j = 0; j < 4; j++) vec[3][j] += t[0] * vec[0][j] + t[1] * vec[1][j] + t[2] * vec[2][j];
+            clip_dirty = 1;
+        } else { ident(m); m[3][0] = fx12(p[0]); m[3][1] = fx12(p[1]); m[3][2] = fx12(p[2]); apply(m, 1); }
+        break;
     case 0x20: vcol[0] = c5(p[0], 0); vcol[1] = c5(p[0], 5); vcol[2] = c5(p[0], 10); break;
     case 0x21: {
         float nx = ((int32_t)(p[0] << 22) >> 22) / 512.0f, ny = ((int32_t)(p[0] << 12) >> 22) / 512.0f;
@@ -297,11 +346,13 @@ static void execute(uint32_t cmd, const uint32_t *p) {
         dif[0] = c5(p[0], 0); dif[1] = c5(p[0], 5); dif[2] = c5(p[0], 10);
         amb[0] = c5(p[0], 16); amb[1] = c5(p[0], 21); amb[2] = c5(p[0], 26);
         vcol_from_dif = (p[0] >> 15) & 1;
+        lit_dirty = 1;
         if (vcol_from_dif) { vcol[0] = dif[0]; vcol[1] = dif[1]; vcol[2] = dif[2]; }
         break;
     case 0x31:
         spe[0] = c5(p[0], 0); spe[1] = c5(p[0], 5); spe[2] = c5(p[0], 10);
         emi[0] = c5(p[0], 16); emi[1] = c5(p[0], 21); emi[2] = c5(p[0], 26);
+        lit_dirty = 1;
         break;
     case 0x32: {
         int l = p[0] >> 30;
@@ -314,7 +365,7 @@ static void execute(uint32_t cmd, const uint32_t *p) {
         light_half[l][0] = hx * hl; light_half[l][1] = hy * hl; light_half[l][2] = hz * hl;
         break;
     }
-    case 0x33: { int l = p[0] >> 30; light_col[l][0] = c5(p[0], 0); light_col[l][1] = c5(p[0], 5); light_col[l][2] = c5(p[0], 10); break; }
+    case 0x33: { int l = p[0] >> 30; light_col[l][0] = c5(p[0], 0); light_col[l][1] = c5(p[0], 5); light_col[l][2] = c5(p[0], 10); lit_dirty = 1; break; }
     case 0x40: prim = p[0] & 3; prim_count = 0; odd = 0; poly_attr = poly_attr_pending; break;
     case 0x41: break;
     case 0x50: gx_frames[building].swap_flags = p[0]; swap_pending = 1; break;
@@ -375,7 +426,7 @@ static void run_zero_param(void) {
 }
 
 void gx_fifo_write(uint32_t word) {
-    init_once();
+    if (__builtin_expect(!cmd_valid[0x23], 0)) init_once();
     if (pend_i >= npending) {   /* expecting a command word */
         npending = 0; pend_i = 0; nparam = 0;
         for (int i = 0; i < 4; i++) {

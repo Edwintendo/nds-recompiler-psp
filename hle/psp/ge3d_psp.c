@@ -32,7 +32,7 @@ typedef struct { float u, v; uint32_t color; float x, y, z; } GVtx;
 
 /* ---- texture cache ---- */
 #define TC_SLOTS   128
-#define TC_BUDGET  (640 * 1024)   /* bytes of converted textures kept */
+#define TC_BUDGET  (384 * 1024)   /* bytes of converted textures kept */
 
 typedef struct {
     uint32_t tex, pltt, hash, frame;
@@ -133,6 +133,11 @@ static TexEntry *tex_get(uint32_t tex, uint32_t pltt) {
     return e;
 }
 
+void ge3d_free_caches(void) {
+    for (int i = 0; i < TC_SLOTS; i++) { free(tc[i].data); tc[i].data = NULL; }
+    tc_bytes = 0;
+}
+
 /* ---- drawing ---- */
 static inline uint32_t vcolor(const GxVertex *v, uint32_t attr, int mode) {
     int r = (int)v->r, g = (int)v->g, b = (int)v->b;
@@ -231,6 +236,7 @@ void ge3d_draw(int rx, int ry, int rw, int rh) {
                     if (!cur_tex || cur_tex == (TexEntry *)-1) sceGuEnable(GU_TEXTURE_2D);
                     sceGuTexMode(te->psm, 0, 0, 0);
                     sceGuTexImage(0, te->w, te->h, te->w, te->data);
+                    sceGuTexFlush();
                     sceGuTexFilter(GU_NEAREST, GU_NEAREST);
                     sceGuTexScale(1.0f / te->w, 1.0f / te->h);
                     sceGuTexOffset(0, 0);

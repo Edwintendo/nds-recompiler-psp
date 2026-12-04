@@ -461,13 +461,15 @@ static void render_cached(int idx, uint16_t *dst) {
     last_hash[idx] = h; last_dst[idx] = dst; valid[idx] = 1;
 }
 
-void gpu2d_render(void) {
+void gpu2d_render(void) { gpu2d_render_mask(3); }
+
+void gpu2d_render_mask(int mask) {
     gpu2d_over_screen = -1;
     gpu2d_a_screen = !((NDS_IO16(0x304) >> 15) & 1);   /* 0 = engine A on top */
     pal_ram = nds_mem_ptr(0x05000000u, 0x800);
     oam_ram = nds_mem_ptr(0x07000000u, 0x800);
     if (!pal_ram || !oam_ram) return;
     int a_top = (NDS_IO16(0x304) >> 15) & 1;   /* POWCNT1 bit 15: engine A on the top screen */
-    render_cached(0, a_top ? gpu_top : gpu_bottom);
-    render_cached(1, a_top ? gpu_bottom : gpu_top);
+    if (mask & 1) render_cached(0, a_top ? gpu_top : gpu_bottom);
+    if (mask & 2) render_cached(1, a_top ? gpu_bottom : gpu_top);
 }

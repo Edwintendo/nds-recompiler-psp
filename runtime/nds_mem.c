@@ -101,6 +101,8 @@ uint32_t rt_r8_slow(uint32_t a) {
     return 0;
 }
 void rt_w32_slow(uint32_t a, uint32_t v) {
+    /* I/O first: geometry commands written by the CPU are the most frequent slow writes */
+    if ((a >> 24) == 0x04 && (a - nds_dtcm_base) >= NDS_DTCM_SIZE) { nds_io_write(a, v, 4); return; }
     uint32_t s; uint8_t *p = region(a, &s);
     if (p) { *(uint32_t *)p = v; return; }
     if ((a >> 24) == 0x04) nds_io_write(a, v, 4);

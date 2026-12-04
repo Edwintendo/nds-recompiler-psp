@@ -6,16 +6,16 @@ renderers, input. On the PSP: GU output of both screens, audio thread, overlay c
 loaded on demand. NSMB is playable on the PC (docs/STATUS.md). Next, in rough order:
 
 ## 1. Speed on the PSP
-Measured in PPSSPP (PSP-1000 mode, 333 MHz): the game code itself takes ~6 ms per DS
-frame; the software 2D renderer takes ~60 ms for both screens, so the PSP manages
-12-38 DS frames per second depending on the scene (frames are skipped to keep up).
-* 2D engines on the GE: BG layers and sprites as textured quads from a tile cache
-  (decoded from VRAM when it changes), priorities through draw order and depth,
-  blending with the GE blend unit. Per-line effects (scroll tables written in HBlank)
-  need a CPU fallback.
-* 3D engine on the GE: GX display lists translated to GE commands instead of the
-  software rasteriser.
-* Sound mixing on the Media Engine.
+Done: 3D and most 2D on the GE (hle/psp/ge3d_psp.c, ge2d_psp.c), screens drawn 1:1 into
+VRAM and scaled, fast GX FIFO DMA, cheaper geometry engine. Measured in PPSSPP
+(PSP-1000 mode, 333 MHz), DS frames per second: menus 60, level 1-1 60 (logic; about half
+the frames are drawn), World 1 map ~29, intro cutscene 16-30.
+Left:
+* the geometry engine on the CPU (gx.c) is now the main cost in 3D-heavy scenes
+  (~4000 lit vertices per frame on the map): give the GE object-space vertices and the
+  matrices (GE transform + lighting) instead of transforming on the CPU, or use the VFPU;
+* engines with windows, affine rotation or bitmap BGs still use the CPU renderer;
+* sound mixing on the Media Engine.
 
 ## 2. Memory (PSP-1000)
 24 MB in all. Now: EBOOT 3.5 MB of code (static module, -Os) + 7.6 MB of data (4 MB

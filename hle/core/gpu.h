@@ -13,6 +13,7 @@ static inline uint32_t gpu_rgb888(uint16_t c) {   /* 0x00RRGGBB */
 }
 
 void gpu2d_render(void);
+void gpu2d_render_mask(int engines);   /* bit 0 = engine A, bit 1 = engine B */
 
 /* Split rendering for a GPU that draws the 3D layer itself (PSP): when gpu2d_over is set,
  * the screen with 3D gets only the layers behind the 3D layer, gpu2d_over (256x192,

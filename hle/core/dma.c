@@ -5,6 +5,7 @@
  * yet; the render HLE will drive them.
  */
 #include "hle.h"
+#include "gx.h"
 #include "../../runtime/nds_io.h"
 #include "../plat.h"
 #include <stdlib.h>
@@ -22,6 +23,15 @@ static void run(int ch) {
     uint32_t step = word ? 4 : 2;
     int dctl = (cnt >> 21) & 3, sctl = (cnt >> 23) & 3;
     if (n == 0) n = 0x200000;
+    /* fast path: words from RAM into the GX command FIFO (the bulk of 3D drawing) */
+    if (word && timing != 5 && dst - 0x04000400u < 0x40u && (dctl == 2 || dctl == 3) && sctl == 0) {
+        const uint8_t *sp = nds_mem_ptr(src, n * 4);
+        if (sp) {
+            for (uint32_t i = 0; i < n; i++) gx_fifo_write(((const uint32_t *)sp)[i]);
+            src += n * 4;
+            n = 0;
+        }
+    }
     for (uint32_t i = 0; i < n; i++) {
         if (timing == 5 && !hle_cart_busy()) break;
         uint32_t v;

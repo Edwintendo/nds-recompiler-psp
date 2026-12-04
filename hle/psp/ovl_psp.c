@@ -19,6 +19,8 @@
 #include <pspkernel.h>
 #include "nds_rt.h"
 #include "../plat.h"
+#include "ge2d_psp.h"
+#include "ge3d_psp.h"
 
 /* ---- ELF32 (only what a MIPS REL object needs) ---- */
 typedef struct { uint8_t ident[16]; uint16_t type, machine; uint32_t version, entry, phoff, shoff, flags;
@@ -103,6 +105,9 @@ typedef struct {
     uint32_t deps[4];                 /* bitset over nds_overlays indices: objects used */
 } Loaded;
 
+#define GRAVE 32
+static struct { void *mem; uint64_t frame; } grave[GRAVE];
+
 #define MAX_OVL 256
 static Loaded *loaded[MAX_OVL];
 static int sym_ready;
@@ -113,8 +118,6 @@ static int find_index(uint32_t id) {
     return -1;
 }
 
-#define GRAVE 32
-static struct { void *mem; uint64_t frame; } grave[GRAVE];
 
 static void unload(unsigned i) {
     Loaded *l = loaded[i];
@@ -191,6 +194,14 @@ static int load(unsigned index) {
         total += sh[k].size;
     }
     l->mem = memalign(64, total ? total : 4);
+    if (!l->mem) {
+        /* make room: graphics caches are rebuilt on demand, old overlay code is not running
+         * any more once the game loads another overlay over it */
+        ge3d_free_caches();
+        ge2d_free_caches();
+        for (unsigned g = 0; g < GRAVE; g++) if (grave[g].mem) { free(grave[g].mem); grave[g].mem = NULL; }
+        l->mem = memalign(64, total ? total : 4);
+    }
     l->size = total;
     if (!l->mem) {
         plat_log("ndsrc: no memory for overlay %u (%u bytes)\n", (unsigned)ov->id, (unsigned)total);

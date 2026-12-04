@@ -36,8 +36,8 @@ play from the game's own SSEQ/SBNK/SWAR data; on the PC `NDSRC_WAV=file.wav` rec
 On the PSP (PPSSPP, PSP-1000 mode): boots, Nintendo logo, title screen and menus with
 picture and sound; overlay code is loaded from `ovl/` as the game loads overlays (for
 example 0, 1, 9, 11 and 54 around the title screen) and freed when they leave DS RAM.
-Speed: 12-38 DS frames per second depending on the scene, limited by the software 2D
-renderer (see ROADMAP). Testing aids on the PSP: `press.txt` (same format as
+Speed: 3D and most 2D drawn by the GE; menus and level 1-1 run at 60 DS frames per
+second, the World 1 map at ~29 and the intro cutscene at 16-30 (see ROADMAP). Testing aids on the PSP: `press.txt` (same format as
 NDSRC_PRESS) and `shot_every.txt` (N: save both screens every N frames to `shots/`).
 
 Not there yet: touch input, a GE renderer, full speed on the PSP.
