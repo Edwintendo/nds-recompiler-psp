@@ -136,3 +136,15 @@ The overall approach (translate per function, HLE at the library level, debug on
 first, bit-exact tests against a reference CPU) follows the ideas documented by
 [PS2RC](https://github.com/SandstoneDev/PS2RC) and N64Recomp. NDSRC contains no code
 from either project.
+
+## Legal and credits
+
+NDSRC contains no game code or data. Everything it builds comes from a ROM you own:
+do not distribute the generated `gen/` folder, `nds_image.bin`, overlay objects, EBOOTs
+or anything else made from a ROM.
+
+The game-specific symbol files used for NSMB come from the
+[NSMB decompilation project](https://github.com/MammaMiaTeam/NSMB-Decomp) and are not
+part of this repository. PSP builds use the [pspdev](https://github.com/pspdev) toolchain.
+
+This project was developed with AI assistance (Claude) and tested in PPSSPP.
