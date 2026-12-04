@@ -38,9 +38,14 @@ void plat_exit(int code) {
 #include <string.h>
 #include "../core/gpu.h"
 #include "../core/gx.h"
+#include "ge3d_psp.h"
 
 #define BUF_W 512
-static unsigned int __attribute__((aligned(16))) gu_list[16384];
+/* display list: the 3D frame's vertices are allocated in it too (see ge3d_psp.c) */
+#define GU_LIST_WORDS (256 * 1024 / 4)
+static unsigned int __attribute__((aligned(16))) gu_list[GU_LIST_WORDS];
+unsigned int *ge_list_base = gu_list;
+const unsigned ge_list_bytes = sizeof gu_list;
 static int layout, combo_held;
 static uint32_t drawn_since;
 static uint64_t us_3d, us_2d, us_blit;
@@ -56,6 +61,9 @@ static void video_init(void) {
     sceGuOffset(2048 - 240, 2048 - 136);
     sceGuViewport(2048, 2048, 480, 272);
     sceGuScissor(0, 0, 480, 272);
+    sceGuDepthBuffer((void *)(BUF_W * 272 * 4 * 2), BUF_W);   /* after both colour buffers */
+    sceGuDepthRange(65535, 0);
+    sceGuClearDepth(0);
     sceGuEnable(GU_SCISSOR_TEST);
     sceGuDisable(GU_DEPTH_TEST);
     sceGuEnable(GU_TEXTURE_2D);
@@ -63,6 +71,8 @@ static void video_init(void) {
     sceGuSync(0, 0);
     sceDisplayWaitVblankStart();
     sceGuDisplay(GU_TRUE);
+    gpu2d_over = memalign(16, 256 * 256 * 2);   /* 2D layers in front of the 3D */
+    if (gpu2d_over) memset(gpu2d_over, 0, 256 * 256 * 2);
     video_on = 1;
 }
 
@@ -83,8 +93,11 @@ static void test_shot(void) {
         if (f) { if (fscanf(f, "%d", &every) != 1) every = 0; fclose(f); mkdir("shots", 0777); }
     }
     if (every <= 0 || frames % every) return;
+    uint16_t *ov = gpu2d_over;
+    gpu2d_over = NULL;   /* the reference (CPU) path, 3D included */
     gpu3d_render();
     gpu2d_render();
+    gpu2d_over = ov;
     char path[64];
     snprintf(path, sizeof path, "shots/frame_%06u.ppm", (unsigned)frames);
     FILE *f = fopen(path, "wb");
@@ -108,10 +121,10 @@ void plat_frame_ready(void) {
         static uint64_t last_t;
         uint64_t now = sceKernelGetSystemTimeWide();
         extern uint64_t snd_mix_us;
-        if (last_t) plat_log("ndsrc: frame %u: %.1f DS fps, %u drawn; ms: total %u 3d %u 2d %u blit %u audio %u\n",
+        if (last_t) plat_log("ndsrc: frame %u: %.1f DS fps, %u drawn; ms: total %u 3d %u 2d %u audio %u\n",
                              (unsigned)frames, 300.0f * 1e6f / (float)(now - last_t), (unsigned)drawn_since,
                              (unsigned)((now - last_t) / 1000), (unsigned)(us_3d / 1000), (unsigned)(us_2d / 1000),
-                             (unsigned)(us_blit / 1000), (unsigned)(snd_mix_us / 1000));
+                             (unsigned)(snd_mix_us / 1000));
         last_t = now; drawn_since = 0; us_3d = us_2d = us_blit = 0; snd_mix_us = 0;
     }
     uint32_t keys = plat_keys();
@@ -123,36 +136,61 @@ void plat_frame_ready(void) {
     skipped = 0;
     drawn_since++;
 
-    uint64_t r0 = sceKernelGetSystemTimeWide();
-    gpu3d_render();
     uint64_t r1 = sceKernelGetSystemTimeWide();
-    gpu2d_render();
+    gpu2d_render();   /* the 3D layer is left to the GE (gpu2d_over holds what is in front of it) */
     uint64_t r2 = sceKernelGetSystemTimeWide();
-    us_3d += r1 - r0; us_2d += r2 - r1;
+    us_2d += r2 - r1;
     /* the DS screens are BGR555, which is the GU's 5551 texture format as is */
     sceKernelDcacheWritebackRange(gpu_screens, sizeof gpu_screens);
+    if (gpu2d_over) sceKernelDcacheWritebackRange(gpu2d_over, 256 * 192 * 2);
 
+    /* destination rectangles of the top and bottom screens */
+    static const short rects[3][2][4] = {
+        { { 0, 46, 240, 180 }, { 240, 46, 240, 180 } },
+        { { 0, 0, 362, 272 }, { 362, 183, 118, 89 } },
+        { { 362, 0, 118, 89 }, { 0, 0, 362, 272 } },
+    };
     sceGuStart(GU_DIRECT, gu_list);
     sceGuClearColor(0xFF000000);
-    sceGuClear(GU_COLOR_BUFFER_BIT);
-    sceGuTexMode(GU_PSM_5551, 0, 0, 0);
-    sceGuTexImage(0, 256, 512, 256, gpu_screens);
-    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
-    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
-    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
-    switch (layout) {
-    case 0:   /* side by side */
-        quad(0, 0, 256, 192, 0, 46, 240, 180);
-        quad(0, 192, 256, 192, 240, 46, 240, 180);
-        break;
-    case 1:   /* top large (4:3 at full height), bottom small */
-        quad(0, 0, 256, 192, 0, 0, 362, 272);
-        quad(0, 192, 256, 192, 362, 183, 118, 89);
-        break;
-    default:  /* bottom large, top small */
-        quad(0, 192, 256, 192, 0, 0, 362, 272);
-        quad(0, 0, 256, 192, 362, 0, 118, 89);
-        break;
+    sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
+    for (int scr = 0; scr < 2; scr++) {
+        const short *r = rects[layout][scr];
+        sceGuEnable(GU_TEXTURE_2D);
+        sceGuTexMode(GU_PSM_5551, 0, 0, 0);
+        sceGuTexImage(0, 256, 512, 256, gpu_screens);
+        sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+        sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+        sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+        sceGuTexScale(1, 1); sceGuTexOffset(0, 0);
+        quad(0, scr * 192, 256, 192, r[0], r[1], r[2], r[3]);
+        if (scr != gpu2d_over_screen) continue;
+        uint64_t g0 = sceKernelGetSystemTimeWide();
+        ge3d_draw(r[0], r[1], r[2], r[3]);
+        us_3d += sceKernelGetSystemTimeWide() - g0;
+        /* layers in front of the 3D: only their opaque texels */
+        sceGuTexMode(GU_PSM_5551, 0, 0, 0);
+        sceGuTexImage(0, 256, 256, 256, gpu2d_over);
+        sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+        sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+        sceGuEnable(GU_ALPHA_TEST);
+        sceGuAlphaFunc(GU_GREATER, 0, 0xFF);
+        quad(0, 0, 256, 192, r[0], r[1], r[2], r[3]);
+        sceGuDisable(GU_ALPHA_TEST);
+        /* master brightness of that engine, over 2D and 3D alike */
+        int mbm = gpu2d_over_mb >> 14, mbf = gpu2d_over_mb & 31;
+        if (mbf > 16) mbf = 16;
+        if ((mbm == 1 || mbm == 2) && mbf) {
+            sceGuDisable(GU_TEXTURE_2D);
+            sceGuEnable(GU_BLEND);
+            sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+            Vtx *v = sceGuGetMemory(2 * sizeof(Vtx));
+            v[0] = (Vtx){ 0, 0, r[0], r[1], 0 };
+            v[1] = (Vtx){ 0, 0, r[0] + r[2], r[1] + r[3], 0 };
+            sceGuColor((mbm == 1 ? 0x00FFFFFFu : 0) | (uint32_t)(mbf * 255 / 16) << 24);
+            sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2, 0, v);
+            sceGuDisable(GU_BLEND);
+            sceGuEnable(GU_TEXTURE_2D);
+        }
     }
     sceGuFinish();
     sceGuSync(0, 0);

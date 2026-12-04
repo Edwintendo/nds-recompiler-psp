@@ -35,6 +35,21 @@ void plat_frame_ready(void) {
         dir = getenv("NDSRC_SHOT_DIR");
         if (!dir) dir = ".";
     }
+    {   /* NDSRC_DUMPIO=frame: print the 2D engine registers at that frame */
+        const char *d = getenv("NDSRC_DUMPIO");
+        if (d && (unsigned long long)atoll(d) == frames + 1) {
+            extern uint8_t nds_io[];
+            fprintf(stderr, "VRAMCNT:");
+            for (int i = 0x240; i < 0x24A; i++) fprintf(stderr, " %02x", nds_io[i]);
+            fprintf(stderr, "\n");
+            for (int e = 0; e < 2; e++) {
+                const uint8_t *r = nds_io + e * 0x1000;
+                fprintf(stderr, "engine %c:", 'A' + e);
+                for (int i = 0; i < 0x70; i += 2) fprintf(stderr, "%s%04x", i % 32 ? " " : "\n  ", r[i] | r[i + 1] << 8);
+                fprintf(stderr, "\n");
+            }
+        }
+    }
     if (every <= 0 || (frames + 1) % every) return;
     gpu3d_render();
     gpu2d_render();

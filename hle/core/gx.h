@@ -38,7 +38,8 @@ uint32_t gx_read(uint32_t off);                 /* 0x04000600-0x040006A3 (result
 void gx_vblank(void);                           /* buffers swap at VBlank */
 
 /* Software rasteriser (PC / reference): RGB555 + alpha (bits 16-20) per pixel, 0 = empty */
-extern uint32_t gpu3d_out[256 * 192];
+extern uint32_t *gpu3d_out;            /* NULL until gpu3d_render runs */
+uint32_t gpu3d_texel(uint32_t texparam, uint32_t pltt, int s, int t);   /* RGB555 | alpha 0-31 << 16 */
 void gpu3d_render(void);
 
 #endif

@@ -66,22 +66,22 @@ void vram_remap(void) {
             else if (mst == 3) for (int i = 0; i < 4; i++) vram_texpal[i] = p + i * 0x4000;
             else if (mst == 4) for (int i = 0; i < 4; i++) vram_abg_extpal[i] = p + i * 0x2000;
             break;
-        case 5: case 6: { /* F, G */
+        case 5: case 6: { /* F, G: 16 KB, also seen 32 KB higher */
             uint32_t off = 0x4000u * (ofs & 1) + 0x10000u * (ofs >> 1);
-            if (mst == 1) map(0x06000000u + off, p, sz);
-            else if (mst == 2) map(0x06400000u + off, p, sz);
+            if (mst == 1) { map(0x06000000u + off, p, sz); map(0x06008000u + off, p, sz); }
+            else if (mst == 2) { map(0x06400000u + off, p, sz); map(0x06408000u + off, p, sz); }
             else if (mst == 3) vram_texpal[(ofs & 1) + 4 * (ofs >> 1)] = p;
             else if (mst == 4) { int s = (ofs & 1) * 2; vram_abg_extpal[s] = p; vram_abg_extpal[s + 1] = p + 0x2000; }
             else if (mst == 5) vram_aobj_extpal = p;
             break;
         }
-        case 7:           /* H */
-            if (mst == 1) map(0x06200000u, p, sz);
+        case 7:           /* H: 32 KB at pages 0-1 and 4-5 of engine B's BG space */
+            if (mst == 1) { map(0x06200000u, p, sz); map(0x06210000u, p, sz); }
             else if (mst == 2) for (int i = 0; i < 4; i++) vram_bbg_extpal[i] = p + i * 0x2000;
             break;
-        case 8:           /* I */
-            if (mst == 1) map(0x06208000u, p, sz);
-            else if (mst == 2) map(0x06600000u, p, sz);
+        case 8:           /* I: 16 KB at pages 2, 3, 6, 7 of engine B's BG space; all of its OBJ space */
+            if (mst == 1) for (uint32_t o = 0x8000u; o < 0x20000u; o += 0x10000u) { map(0x06200000u + o, p, sz); map(0x06204000u + o, p, sz); }
+            else if (mst == 2) for (uint32_t o = 0; o < 0x20000u; o += 0x4000u) map(0x06600000u + o, p, sz);
             else if (mst == 3) vram_bobj_extpal = p;
             break;
         }

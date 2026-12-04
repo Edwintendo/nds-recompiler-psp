@@ -71,8 +71,11 @@ void hle_timer_write(uint32_t off, uint32_t val, int size);
 /* The GX FIFO is always empty here, so its "less than half full" / "empty" interrupt
  * condition holds whenever it is enabled in GXSTAT (bits 30-31). */
 void hle_gx_fifo_irq(void) {
-    if (NDS_IO32(0x600) >> 30) hle_irq_raise(1u << 21);
+    /* raised once: level-triggered, it stays pending until the game acknowledges it */
+    if ((NDS_IO32(0x600) >> 30) && !(NDS_IO32(REG_IF) & (1u << 21))) hle_irq_raise(1u << 21);
 }
+
+
 
 uint32_t nds_io_read(uint32_t a, int size) {
     uint32_t off = a & 0xFFFFFF;
@@ -101,8 +104,11 @@ uint32_t nds_io_read(uint32_t a, int size) {
 void nds_io_write(uint32_t a, uint32_t v, int size) {
     uint32_t off = a & 0xFFFFFF;
     if (off + size > NDS_IO_SIZE) return;
-    if (off >= 0x400 && off < 0x440 && size == 4) { gx_fifo_write(v); hle_gx_fifo_irq(); return; }
-    if (off >= 0x440 && off < 0x600 && size == 4) { gx_port_write((off - 0x400) >> 2, v); return; }
+    if (off >= 0x400 && off < 0x600 && size == 4) {
+        if (off < 0x440) { gx_fifo_write(v); hle_gx_fifo_irq(); }
+        else gx_port_write((off - 0x400) >> 2, v);
+        return;
+    }
     if (off == 0x184) { hle_pxi_write_cnt(v); return; }
     if (off >= 0x100 && off < 0x110) { hle_timer_write(off, v, size); hle_irq_poll(); return; }
     if (off == 0x188) { hle_pxi_send(v); return; }

@@ -14,4 +14,13 @@ static inline uint32_t gpu_rgb888(uint16_t c) {   /* 0x00RRGGBB */
 
 void gpu2d_render(void);
 
+/* Split rendering for a GPU that draws the 3D layer itself (PSP): when gpu2d_over is set,
+ * the screen with 3D gets only the layers behind the 3D layer, gpu2d_over (256x192,
+ * bit 15 = opaque) the ones in front, and the master brightness of that engine is left
+ * in gpu2d_over_mb. gpu2d_over_screen says which screen that was (0 top, 1 bottom,
+ * -1 no 3D this frame). */
+extern uint16_t *gpu2d_over;
+extern uint16_t gpu2d_over_mb;
+extern int gpu2d_over_screen;
+
 #endif

@@ -15,9 +15,11 @@
 #include "../../runtime/nds_io.h"
 #include <math.h>
 #include <string.h>
+#include <stdlib.h>
 
-uint32_t gpu3d_out[256 * 192];
-static float zbuf[256 * 192];
+/* allocated on first use: the PSP draws 3D with the GE and never needs them */
+uint32_t *gpu3d_out;
+static float *zbuf;
 
 static inline uint8_t tex8(uint32_t a) {
     uint8_t *s = vram_tex[(a >> 17) & 3];
@@ -30,7 +32,7 @@ static inline uint16_t pal16(uint32_t a) {
 }
 
 /* Texel as RGB555 + alpha (0..31) in bits 16-20; alpha 0 = transparent. */
-static uint32_t texel(uint32_t tp, uint32_t pltt, int s, int t) {
+uint32_t gpu3d_texel(uint32_t tp, uint32_t pltt, int s, int t) {
     int w = 8 << ((tp >> 20) & 7), h = 8 << ((tp >> 23) & 7);
     if (!(tp & (1u << 16))) s = s < 0 ? 0 : s >= w ? w - 1 : s;          /* clamp */
     else if (tp & (1u << 18)) { s &= 2 * w - 1; if (s >= w) s = 2 * w - 1 - s; }   /* mirror */
@@ -114,7 +116,7 @@ static void raster_tri(const GxPoly *p, SV *a, SV *b, SV *c, int blend_on, int a
             }
             if (textured) {
                 float s = (w0 * a->s + w1 * b->s + w2 * c->s) * ww, t = (w0 * a->t + w1 * b->t + w2 * c->t) * ww;
-                uint32_t tx = texel(p->tex, p->pltt, (int)floorf(s), (int)floorf(t));
+                uint32_t tx = gpu3d_texel(p->tex, p->pltt, (int)floorf(s), (int)floorf(t));
                 uint32_t ta = tx >> 16;
                 if (!ta) continue;
                 int tr = tx & 31, tg = (tx >> 5) & 31, tb = (tx >> 10) & 31;
@@ -166,6 +168,11 @@ static void draw(const GxFrame *f, const GxPoly *p, int blend_on, int atest, uin
 }
 
 void gpu3d_render(void) {
+    if (!gpu3d_out) {
+        gpu3d_out = malloc(256 * 192 * sizeof *gpu3d_out);
+        zbuf = malloc(256 * 192 * sizeof *zbuf);
+        if (!gpu3d_out || !zbuf) { free(gpu3d_out); free(zbuf); gpu3d_out = NULL; zbuf = NULL; return; }
+    }
     const GxFrame *f = &gx_frames[gx_shown];
     uint32_t cc = NDS_IO32(0x350), d3 = NDS_IO16(0x060);
     uint32_t clear = (cc & 0x7FFF) | (((cc >> 16) & 31) << 16);

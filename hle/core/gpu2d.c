@@ -18,6 +18,7 @@
 #include "gx.h"
 #include "../../runtime/nds_io.h"
 #include <string.h>
+#include <stdlib.h>
 
 uint16_t gpu_screens[2][256 * 192] __attribute__((aligned(64)));
 
@@ -38,6 +39,9 @@ static const Engine eng[2] = {
 
 /* palette RAM and OAM, looked up once per frame */
 static const uint8_t *pal_ram, *oam_ram;
+extern uint16_t *gpu2d_over;
+extern uint16_t gpu2d_over_mb;
+extern int gpu2d_over_screen, gpu2d_a_screen;
 static inline uint16_t pal16(uint32_t off) { return *(const uint16_t *)(pal_ram + (off & 0x7FE)); }
 static inline uint16_t oam16(uint32_t off) { return *(const uint16_t *)(oam_ram + (off & 0x7FE)); }
 static inline uint16_t ext16(uint8_t *slot, uint32_t idx) {
@@ -272,6 +276,12 @@ static uint16_t bright(uint16_t c, int up, int f) {
 
 static void render_engine(const Engine *e, uint16_t *dst) {
     uint32_t dispcnt = NDS_IO32(e->io);
+#ifndef __psp__
+    {   /* debug: NDSRC_LAYERS=hex masks DISPCNT bits 8-12 of engine B (high byte) / A (low byte) */
+        const char *m = getenv("NDSRC_LAYERS");
+        if (m) dispcnt &= ~0x1F00u | ((strtoul(m, NULL, 16) >> (e->is_a ? 0 : 8)) & 0x1F) << 8;
+    }
+#endif
     int dmode = (dispcnt >> 16) & 3;
     if (!e->is_a && dmode > 1) dmode = 1;
     uint16_t mb = NDS_IO16(e->io + 0x6C);
@@ -301,6 +311,11 @@ static void render_engine(const Engine *e, uint16_t *dst) {
     int has3d = e->is_a && (dispcnt & 8);
     /* only the top layer matters unless something blends */
     int need_two = bld_mode == 1 || objs_semi || has3d;
+    /* split: the layers in front of the 3D layer go to gpu2d_over, the 3D layer itself is
+     * left out, and master brightness is left to whoever draws the 3D (the PSP's GE) */
+    int split = has3d && gpu2d_over != NULL;
+    uint16_t *over = split ? gpu2d_over : NULL;
+    if (split) { gpu2d_over_mb = mb; mb_mode = 0; gpu2d_over_screen = e->is_a ? gpu2d_a_screen : !gpu2d_a_screen; }
 
     for (int line = 0; line < 192; line++) {
         static Line bgl[4], obj;
@@ -310,7 +325,9 @@ static void render_engine(const Engine *e, uint16_t *dst) {
         for (int bg = 0; bg < 4; bg++) {
             if (!(dispcnt & (0x100u << bg))) continue;
             memset(&bgl[bg], 0, sizeof bgl[bg].c);
+            if (bg == 0 && has3d && split) { on[0] = 1; continue; }   /* drawn by the GE between the halves */
             if (bg == 0 && e->is_a && (dispcnt & 8)) {   /* BG0 = 3D output, scrolled by BG0HOFS */
+                if (!gpu3d_out) { on[0] = 1; continue; }
                 int hofs = ((int32_t)(NDS_IO16(0x10) << 23)) >> 23;
                 for (int px = 0; px < 256; px++) {
                     int sx = px + hofs;
@@ -340,11 +357,22 @@ static void render_engine(const Engine *e, uint16_t *dst) {
             for (int bg = 0; bg < 4; bg++)
                 if (on[bg] && (NDS_IO16(e->io + 0x08 + bg * 2) & 3) == p) order[no++] = (uint8_t)bg;
         }
+        int k0 = 0;   /* split: entries before BG0 are in front of the 3D */
+        if (split) { while (k0 < no && order[k0] != 0) k0++; if (k0 < no) k0++; else k0 = 0; }
         uint16_t *row = dst + line * 256;
         for (int px = 0; px < 256; px++) {
             uint16_t c1 = backdrop, c2 = backdrop;
             int l1 = LAYER_BD, l2 = LAYER_BD, semi = 0;
-            for (int k = 0; k < no; k++) {
+            if (split) {
+                uint16_t oc = 0;
+                for (int k = 0; k < k0 - 1; k++) {
+                    int L = order[k];
+                    uint16_t c = (L & 7) == LAYER_OBJ ? ((obj.prio[px] == (L >> 3)) ? obj.c[px] : 0) : bgl[L].c[px];
+                    if (c & 0x8000) { oc = c; break; }
+                }
+                over[line * 256 + px] = oc;
+            }
+            for (int k = k0; k < no; k++) {
                 int L = order[k], lay;
                 uint16_t c;
                 if ((L & 7) == LAYER_OBJ) {
@@ -382,11 +410,64 @@ static void render_engine(const Engine *e, uint16_t *dst) {
     }
 }
 
+uint16_t *gpu2d_over;
+uint16_t gpu2d_over_mb;
+int gpu2d_over_screen, gpu2d_a_screen;
+
+/* Everything an engine's picture depends on, hashed: when nothing changed since the
+ * last render of that engine into the same buffer, the old picture is still right. */
+static uint32_t hash_words(uint32_t h, const uint32_t *p, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+static uint32_t hash_space(uint32_t h, uint32_t base, uint32_t size) {
+    const uint8_t *last = NULL;
+    for (uint32_t a = base; a < base + size; a += VRAM_PAGE_SIZE) {
+        const uint8_t *pg = vram_ptr(a);
+        if (!pg || pg == last) continue;   /* skip unmapped pages and the mirror of the previous one */
+        h = hash_words(h, (const uint32_t *)pg, VRAM_PAGE_SIZE / 4);
+        last = pg;
+    }
+    return h;
+}
+static uint32_t engine_hash(const Engine *e) {
+    uint32_t h = 2166136261u;
+    h = hash_words(h, (const uint32_t *)(nds_io + e->io), 0x70 / 4);
+    h = hash_words(h, (const uint32_t *)(pal_ram + e->pal), 0x400 / 4);
+    h = hash_words(h, (const uint32_t *)(oam_ram + e->oam), 0x400 / 4);
+    h = hash_space(h, e->bg_base, e->is_a ? 0x80000 : 0x20000);
+    h = hash_space(h, e->obj_base, e->is_a ? 0x40000 : 0x20000);
+    uint8_t *const *xp = e->is_a ? vram_abg_extpal : vram_bbg_extpal;
+    for (int i = 0; i < 4; i++) if (xp[i]) h = hash_words(h, (const uint32_t *)xp[i], 0x2000 / 4);
+    uint8_t *xo = e->is_a ? vram_aobj_extpal : vram_bobj_extpal;
+    if (xo) h = hash_words(h, (const uint32_t *)xo, 0x2000 / 4);
+    if (e->is_a) h ^= (uint32_t)(NDS_IO32(0x304) & 0x8000) ^ (gpu2d_over ? 0x9E3779B9u : 0);
+    return h;
+}
+
+static void render_cached(int idx, uint16_t *dst) {
+    static uint32_t last_hash[2];
+    static uint16_t *last_dst[2];
+    static int valid[2];
+    const Engine *e = &eng[idx];
+    int has3d = e->is_a && (NDS_IO32(e->io) & 8);
+    uint32_t h = engine_hash(e);
+    /* with the 3D on the CPU (no split) the picture changes with every 3D frame */
+    if (valid[idx] && h == last_hash[idx] && last_dst[idx] == dst && !(has3d && !gpu2d_over)) {
+        if (has3d && gpu2d_over) gpu2d_over_screen = e->is_a ? gpu2d_a_screen : !gpu2d_a_screen;
+        return;
+    }
+    render_engine(e, dst);
+    last_hash[idx] = h; last_dst[idx] = dst; valid[idx] = 1;
+}
+
 void gpu2d_render(void) {
+    gpu2d_over_screen = -1;
+    gpu2d_a_screen = !((NDS_IO16(0x304) >> 15) & 1);   /* 0 = engine A on top */
     pal_ram = nds_mem_ptr(0x05000000u, 0x800);
     oam_ram = nds_mem_ptr(0x07000000u, 0x800);
     if (!pal_ram || !oam_ram) return;
     int a_top = (NDS_IO16(0x304) >> 15) & 1;   /* POWCNT1 bit 15: engine A on the top screen */
-    render_engine(&eng[0], a_top ? gpu_top : gpu_bottom);
-    render_engine(&eng[1], a_top ? gpu_bottom : gpu_top);
+    render_cached(0, a_top ? gpu_top : gpu_bottom);
+    render_cached(1, a_top ? gpu_bottom : gpu_top);
 }

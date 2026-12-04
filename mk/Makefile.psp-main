@@ -2,7 +2,7 @@
 P := $(OUT)/psp
 GEN_C := $(filter-out $(wildcard $(OUT)/gen/nds_o[0-9]*.c),$(wildcard $(OUT)/gen/*.c))
 RT_C := runtime/nds_rt.c runtime/nds_mem.c hle/core/io.c hle/core/irq.c hle/core/bios.c hle/core/boot.c hle/core/rom.c hle/core/thread.c hle/core/card.c hle/core/cart.c hle/core/dma.c hle/core/generic.c hle/core/pxi.c hle/core/vram.c hle/core/gpu2d.c hle/core/gx.c hle/core/gpu3d.c hle/core/timer.c hle/core/snd.c hle/core/presses.c \
-        hle/psp/plat_psp.c hle/psp/main_psp.c hle/psp/ovl_psp.c hle/psp/audio_psp.c
+        hle/psp/plat_psp.c hle/psp/main_psp.c hle/psp/ovl_psp.c hle/psp/audio_psp.c hle/psp/ge3d_psp.c
 
 TARGET = $(P)/ndsrc
 OBJS = $(patsubst $(OUT)/gen/%.c,$(P)/obj/%.o,$(GEN_C)) $(patsubst %.c,$(P)/obj/rt/%.o,$(RT_C))

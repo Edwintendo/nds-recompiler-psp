@@ -34,7 +34,7 @@ static float s_cur, t_cur, s_raw, t_raw;
 static int prim, prim_count, odd;
 static GxVertex strip[4];
 static int16_t last_v[3];
-static float light_vec[4][3], light_col[4][3];
+static float light_vec[4][3], light_col[4][3], light_half[4][3];
 static float dif[3], amb[3], spe[3], emi[3];
 static int vcol_from_dif;
 
@@ -110,14 +110,12 @@ static void do_light(float nx, float ny, float nz) {
         if (!(poly_attr & (1u << l))) continue;
         float d = -(light_vec[l][0] * n[0] + light_vec[l][1] * n[1] + light_vec[l][2] * n[2]);
         if (d < 0) d = 0;
-        /* half vector between the light and the line of sight (0,0,-1) */
-        float hx = light_vec[l][0], hy = light_vec[l][1], hz = light_vec[l][2] - 1;
-        float hl = sqrtf(hx * hx + hy * hy + hz * hz);
-        float sdot = hl > 0 ? -(hx * n[0] + hy * n[1] + hz * n[2]) / hl : 0;
+        /* half vector between the light and the line of sight (0,0,-1), normalised when set */
+        float sdot = -(light_half[l][0] * n[0] + light_half[l][1] * n[1] + light_half[l][2] * n[2]);
         if (sdot < 0) sdot = 0;
         float sp = sdot * sdot;
         for (int c = 0; c < 3; c++) {
-            float add = light_col[l][c] / 31.0f * (dif[c] * d + spe[c] * sp + amb[c]);
+            float add = light_col[l][c] * (1.0f / 31.0f) * (dif[c] * d + spe[c] * sp + amb[c]);
             if (c == 0) r += add; else if (c == 1) g += add; else b += add;
         }
     }
@@ -149,16 +147,24 @@ static void emit_poly(GxVertex *v, int n) {
     if (f->count >= GX_MAX_POLYS || f->nvert > GX_MAX_VERTS - 10) return;
     GxVertex a[10], b[10];
     memcpy(a, v, sizeof(GxVertex) * n);
-    for (int axis = 0; axis < 3 && n; axis++) {
-        n = clip_plane(a, n, b, axis, 1);
-        n = n ? clip_plane(b, n, a, axis, -1) : 0;
+    /* most polygons are entirely inside: clip only when a vertex is out */
+    int inside = 1;
+    for (int i = 0; i < n && inside; i++) {
+        float w = a[i].w;
+        inside = fabsf(a[i].x) <= w && fabsf(a[i].y) <= w && fabsf(a[i].z) <= w;
     }
+    if (!inside)
+        for (int axis = 0; axis < 3 && n; axis++) {
+            n = clip_plane(a, n, b, axis, 1);
+            n = n ? clip_plane(b, n, a, axis, -1) : 0;
+        }
     if (n < 3) return;
     /* back/front culling in screen space */
-    float area = 0;
+    float sx[10], sy[10], area = 0;
+    for (int i = 0; i < n; i++) { float iw = 1.0f / a[i].w; sx[i] = a[i].x * iw; sy[i] = a[i].y * iw; }
     for (int i = 0; i < n; i++) {
-        GxVertex *p = &a[i], *q = &a[(i + 1) % n];
-        area += (p->x / p->w) * (q->y / q->w) - (q->x / q->w) * (p->y / p->w);
+        int j = i + 1 == n ? 0 : i + 1;
+        area += sx[i] * sy[j] - sx[j] * sy[i];
     }
     int front = area > 0;   /* counter-clockwise on screen (y up) = front */
     if (front && !(poly_attr & 0x80)) return;
@@ -302,6 +308,10 @@ static void execute(uint32_t cmd, const uint32_t *p) {
         float lx = ((int32_t)(p[0] << 22) >> 22) / 512.0f, ly = ((int32_t)(p[0] << 12) >> 22) / 512.0f;
         float lz = ((int32_t)(p[0] << 2) >> 22) / 512.0f;
         for (int i = 0; i < 3; i++) light_vec[l][i] = lx * vec[0][i] + ly * vec[1][i] + lz * vec[2][i];
+        float hx = light_vec[l][0], hy = light_vec[l][1], hz = light_vec[l][2] - 1;
+        float hl = sqrtf(hx * hx + hy * hy + hz * hz);
+        hl = hl > 0 ? 1.0f / hl : 0;
+        light_half[l][0] = hx * hl; light_half[l][1] = hy * hl; light_half[l][2] = hz * hl;
         break;
     }
     case 0x33: { int l = p[0] >> 30; light_col[l][0] = c5(p[0], 0); light_col[l][1] = c5(p[0], 5); light_col[l][2] = c5(p[0], 10); break; }
