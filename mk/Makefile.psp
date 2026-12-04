@@ -10,6 +10,8 @@
 # is linked after the overlays so it keeps every runtime symbol they use.
 NDSRC := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 OUT ?= build
+PATCHES ?=
+TITLE ?= NDSRC
 P := $(OUT)/psp
 
 CC := psp-gcc
@@ -41,7 +43,8 @@ $(P)/ovl_imports.txt: $(OVL_OBJS)
 
 # ---- EBOOT ----
 $(P)/EBOOT.PBP: $(P)/ovl_imports.txt FORCE
-	$(MAKE) -f $(NDSRC)/mk/Makefile.psp-main NDSRC=$(NDSRC) OUT=$(OUT) IMPORTS=$(P)/ovl_imports.txt
+	$(MAKE) -f $(NDSRC)/mk/Makefile.psp-main NDSRC=$(NDSRC) OUT=$(OUT) IMPORTS=$(P)/ovl_imports.txt \
+		PATCHES="$(PATCHES)" TITLE="$(TITLE)"
 
 $(P)/syms.txt: $(P)/EBOOT.PBP
 	psp-nm $(P)/ndsrc.elf | awk 'NF==3 && $$2 ~ /^[TDBRWV]$$/ {print $$1, $$3}' > $@

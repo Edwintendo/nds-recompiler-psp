@@ -59,20 +59,19 @@ hle/host/ or hle/psp/  platform layer
 ## Use
 
 ```sh
-pip install -r requirements.txt
+docker build -t ndsrc docker
+docker run --rm -v "${PWD}:/work" ndsrc python3 -m ndsrc init roms/GAME.nds      # -> games/<CODE>/
+docker run --rm -v "${PWD}:/work" ndsrc python3 -m ndsrc build games/<CODE> -j8  # -> games/<CODE>/dist/
+```
 
-# translate (symbols, hooks and overlay symbols are optional but help a lot)
-python -m ndsrc rom GAME.nds -o build/game --symbols symbols.txt \
-    --hooks packs/A2DE/hooks.txt --overlay-symbols path/to/decomp/config/A2DE/arm9/overlays
+Copy `games/<CODE>/dist/psp/PSP` to the root of the memory stick. Each game project keeps
+your own code in `patches/`, apart from the generated C. Full guide: [docs/USAGE.md](docs/USAGE.md).
 
-# PC build and run (the runtime reads files and the header from your ROM)
-make -f mk/Makefile.host OUT=build/game
-build/game/ndsrc_host build/game/nds_image.bin GAME.nds save.bin
+Lower-level commands (what `build` runs):
 
-# PSP build (pspdev toolchain in PATH)
-make -f mk/Makefile.psp OUT=build/game -j$(nproc)
-# copy build/game/psp/EBOOT.PBP, build/game/psp/syms.txt, the build/game/psp/ovl folder,
-# build/game/nds_image.bin and your ROM renamed game.nds to ms0:/PSP/GAME/NDSRC/
+```sh
+python -m ndsrc rom GAME.nds -o build/game --symbols symbols.txt --hooks packs/A2DE/hooks.txt
+make -f mk/Makefile.psp OUT=build/game        # or mk/Makefile.host for the PC build
 ```
 
 `build/game/report.txt` lists the segments, the number of functions and overlays.

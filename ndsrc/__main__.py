@@ -1,5 +1,9 @@
 """ndsrc command line.
 
+  python -m ndsrc init  GAME.nds [--dir games]     new game project (games/<CODE>/)
+  python -m ndsrc build games/<CODE> [--pc] [--no-psp] [-j N] [--retranslate]
+
+Lower level:
   python -m ndsrc rom  GAME.nds  -o build/game [--symbols symbols.txt] [--seeds seeds.txt]
   python -m ndsrc raw  code.bin  --base 0x02000000 [--entry ADDR] [--thumb] -o build/x
 
@@ -25,6 +29,16 @@ def _int(s):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="ndsrc", description="DS ARM9 static recompiler (to C, for the PSP)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("init", help="create a game project from a ROM")
+    p.add_argument("rom")
+    p.add_argument("--dir", default="games", help="where projects live (default: games)")
+    p.add_argument("--name", help="project folder name (default: the game code)")
+    p = sub.add_parser("build", help="translate (if needed) and build a game project")
+    p.add_argument("project")
+    p.add_argument("--pc", action="store_true", help="also build the PC version (Linux/WSL)")
+    p.add_argument("--no-psp", action="store_true", help="do not build the PSP version")
+    p.add_argument("-j", "--jobs", type=int)
+    p.add_argument("--retranslate", action="store_true", help="translate again even if nothing changed")
     for name in ("rom", "raw"):
         p = sub.add_parser(name)
         p.add_argument("input")
@@ -44,6 +58,13 @@ def main(argv=None):
             p.add_argument("--entry", type=_int)
             p.add_argument("--thumb", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "init":
+        from .project import init
+        init(a.rom, a.dir, a.name)
+        return 0
+    if a.cmd == "build":
+        from .project import build
+        return build(a.project, psp=not a.no_psp, pc=a.pc, jobs=a.jobs, retranslate=a.retranslate)
 
     if a.cmd == "rom":
         img = load_rom(a.input)

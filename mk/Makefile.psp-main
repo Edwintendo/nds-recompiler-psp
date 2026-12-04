@@ -5,7 +5,9 @@ RT_C := runtime/nds_rt.c runtime/nds_mem.c hle/core/io.c hle/core/irq.c hle/core
         hle/psp/plat_psp.c hle/psp/main_psp.c hle/psp/ovl_psp.c hle/psp/audio_psp.c hle/psp/ge3d_psp.c hle/psp/ge2d_psp.c
 
 TARGET = $(P)/ndsrc
-OBJS = $(patsubst $(OUT)/gen/%.c,$(P)/obj/%.o,$(GEN_C)) $(patsubst %.c,$(P)/obj/rt/%.o,$(RT_C))
+PATCH_C := $(if $(PATCHES),$(wildcard $(PATCHES)/*.c))
+OBJS = $(patsubst $(OUT)/gen/%.c,$(P)/obj/%.o,$(GEN_C)) $(patsubst %.c,$(P)/obj/rt/%.o,$(RT_C)) \
+       $(patsubst $(PATCHES)/%.c,$(P)/obj/patch/%.o,$(PATCH_C))
 
 INCDIR = $(NDSRC)/runtime $(NDSRC)/hle/core
 CFLAGS = -O2 -G0 -std=gnu11 -fwrapv -fno-strict-aliasing -w -DNDS_DYN_OVERLAYS
@@ -17,7 +19,7 @@ comma := ,
 EXTRA_TARGETS = $(P)/EBOOT.PBP
 PSP_EBOOT = $(P)/EBOOT.PBP
 PSP_EBOOT_SFO = $(P)/PARAM.SFO
-PSP_EBOOT_TITLE = NDSRC
+PSP_EBOOT_TITLE = $(or $(TITLE),NDSRC)
 
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
@@ -28,3 +30,6 @@ $(P)/obj/%.o: $(OUT)/gen/%.c
 $(P)/obj/rt/%.o: $(NDSRC)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(addprefix -I,$(INCDIR)) -I$(PSPSDK)/include -c -o $@ $<
+$(P)/obj/patch/%.o: $(PATCHES)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(addprefix -I,$(INCDIR)) -I$(OUT)/gen -I$(PSPSDK)/include -c -o $@ $<

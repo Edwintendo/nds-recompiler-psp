@@ -12,7 +12,10 @@ GEN := $(wildcard $(OUT)/gen/*.c)
 RT := $(NDSRC)/runtime/nds_rt.c $(NDSRC)/runtime/nds_mem.c \
       $(NDSRC)/hle/core/io.c $(NDSRC)/hle/core/irq.c $(NDSRC)/hle/core/bios.c $(NDSRC)/hle/core/boot.c $(NDSRC)/hle/core/rom.c $(NDSRC)/hle/core/thread.c $(NDSRC)/hle/core/card.c $(NDSRC)/hle/core/cart.c $(NDSRC)/hle/core/dma.c $(NDSRC)/hle/core/generic.c $(NDSRC)/hle/core/pxi.c $(NDSRC)/hle/core/vram.c $(NDSRC)/hle/core/gpu2d.c $(NDSRC)/hle/core/gx.c $(NDSRC)/hle/core/gpu3d.c $(NDSRC)/hle/core/timer.c $(NDSRC)/hle/core/snd.c $(NDSRC)/hle/core/presses.c \
       $(NDSRC)/hle/host/plat_host.c $(NDSRC)/hle/host/main_host.c
-OBJS := $(patsubst %.c,$(OUT)/obj/%.o,$(notdir $(GEN))) $(patsubst $(NDSRC)/%.c,$(OUT)/obj/rt/%.o,$(RT))
+PATCHES ?=
+PATCH_C := $(if $(PATCHES),$(wildcard $(PATCHES)/*.c))
+OBJS := $(patsubst %.c,$(OUT)/obj/%.o,$(notdir $(GEN))) $(patsubst $(NDSRC)/%.c,$(OUT)/obj/rt/%.o,$(RT)) \
+        $(patsubst $(PATCHES)/%.c,$(OUT)/obj/patch/%.o,$(PATCH_C))
 
 $(OUT)/ndsrc_host: $(OBJS)
 	$(CC) -rdynamic -o $@ $^ -lm
@@ -24,6 +27,10 @@ $(OUT)/obj/%.o: $(OUT)/gen/%.c $(OUT)/gen/nds_funcs.h $(NDSRC)/runtime/nds_rt.h
 $(OUT)/obj/rt/%.o: $(NDSRC)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Wall -c -o $@ $<
+
+$(OUT)/obj/patch/%.o: $(PATCHES)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -I$(OUT)/gen -Wall -c -o $@ $<
 
 clean:
 	rm -rf $(OUT)/obj $(OUT)/ndsrc_host
